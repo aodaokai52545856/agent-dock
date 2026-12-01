@@ -1,20 +1,22 @@
 import assert from 'node:assert/strict'
 import {
   CLOCK_CITIES,
+  CLOCK_ZONES,
+  browseGroups,
   clockFace,
   effectiveOffsetMinutes,
-  featuredCities,
-  filterCities,
+  featuredEntries,
+  filterEntries,
   formatDelta,
   formatOffset,
   groupCities,
   parseFeaturedIds,
   readFeaturedIds,
-  readSelectedCity,
+  readSelectedEntry,
   suggestCity,
   toggleFeatured,
   writeFeaturedIds,
-  writeSelectedCityId,
+  writeSelectedEntryId,
   type ClockCity,
   type ClockStorage
 } from './worldClock.ts'
@@ -117,7 +119,7 @@ test('daylight rules switch the offset', () => {
 })
 
 test('search matches city, country, english and offset words', () => {
-  const ids = (query: string) => filterCities(CLOCK_CITIES, query).map((item) => item.id)
+  const ids = (query: string) => filterEntries(CLOCK_CITIES, query).map((item) => item.id)
   assert.deepEqual(ids('东京'), ['tokyo'])
   assert.deepEqual(ids('Tokyo'), ['tokyo'])
   assert.ok(ids('日本').includes('tokyo'))
@@ -127,7 +129,7 @@ test('search matches city, country, english and offset words', () => {
   assert.ok(ids('UTC+5:30').includes('delhi'))
   assert.ok(ids('utc＋5：45').includes('kathmandu'))
   assert.equal(ids('没有这座城').length, 0)
-  assert.equal(filterCities(CLOCK_CITIES, '  ').length, CLOCK_CITIES.length)
+  assert.equal(filterEntries(CLOCK_CITIES, '  ').length, CLOCK_CITIES.length)
 })
 
 test('continent and country groups keep order', () => {
@@ -136,23 +138,23 @@ test('continent and country groups keep order', () => {
   const china = groupCities(CLOCK_CITIES, 'country').find((group) => group.id === '中国')
   assert.ok(china)
   assert.deepEqual(
-    china.cities.map((item) => item.id).sort(),
+    china.entries.map((item) => item.id).sort(),
     ['beijing', 'chengdu', 'guangzhou', 'hong-kong', 'shanghai', 'shenzhen', 'taipei', 'urumqi']
   )
-  const ordered = china.cities.map((item) => item.city)
+  const ordered = china.entries.map((item) => item.name)
   assert.deepEqual(ordered, [...ordered].sort((a, b) => new Intl.Collator('zh-CN').compare(a, b)))
-  const asia = groupCities(filterCities(CLOCK_CITIES, '东京'), 'continent')
+  const asia = groupCities(filterEntries(CLOCK_CITIES, '东京'), 'continent')
   assert.equal(asia.length, 1)
   assert.equal(asia[0].id, 'asia')
 })
 
 test('featured cities can be starred and restored', () => {
-  assert.equal(featuredCities(null)[0].id, 'beijing')
-  assert.equal(featuredCities(null).some((item) => item.id === 'sydney'), true)
+  assert.equal(featuredEntries(null)[0].id, 'beijing')
+  assert.equal(featuredEntries(null).some((item) => item.id === 'sydney'), true)
   const added = toggleFeatured(null, 'chengdu')
   assert.ok(added)
   assert.equal(added.at(-1), 'chengdu')
-  assert.equal(featuredCities(added).at(-1)?.id, 'chengdu')
+  assert.equal(featuredEntries(added).at(-1)?.id, 'chengdu')
   const removed = toggleFeatured(null, 'beijing')
   assert.ok(removed)
   assert.equal(removed.includes('beijing'), false)
@@ -162,20 +164,20 @@ test('featured cities can be starred and restored', () => {
 
 test('selection and featured lists persist', () => {
   const store = memory()
-  assert.equal(readSelectedCity(store, 480, Date.UTC(2026, 9, 13)).id, 'beijing')
-  assert.equal(readSelectedCity(store, 345, Date.UTC(2026, 0, 1)).id, 'kathmandu')
+  assert.equal(readSelectedEntry(store, 480, Date.UTC(2026, 9, 13)).id, 'beijing')
+  assert.equal(readSelectedEntry(store, 345, Date.UTC(2026, 0, 1)).id, 'kathmandu')
   assert.equal(suggestCity(123, Date.UTC(2026, 0, 1)).id, 'beijing')
-  writeSelectedCityId(store, 'tokyo')
-  assert.equal(readSelectedCity(store, 480, Date.UTC(2026, 9, 13)).id, 'tokyo')
-  writeSelectedCityId(store, 'nope')
-  assert.equal(readSelectedCity(store, 480, Date.UTC(2026, 9, 13)).id, 'tokyo')
+  writeSelectedEntryId(store, 'tokyo')
+  assert.equal(readSelectedEntry(store, 480, Date.UTC(2026, 9, 13)).id, 'tokyo')
+  writeSelectedEntryId(store, 'nope')
+  assert.equal(readSelectedEntry(store, 480, Date.UTC(2026, 9, 13)).id, 'tokyo')
 
   assert.equal(readFeaturedIds(store), null)
   writeFeaturedIds(store, ['chengdu', 'chengdu', 'nope'])
   assert.deepEqual(readFeaturedIds(store), ['chengdu'])
   writeFeaturedIds(store, [])
   assert.deepEqual(readFeaturedIds(store), [])
-  assert.equal(featuredCities([]).length, 0)
+  assert.equal(featuredEntries([]).length, 0)
   writeFeaturedIds(store, null)
   assert.equal(readFeaturedIds(store), null)
   assert.equal(parseFeaturedIds('not-json'), null)
@@ -186,4 +188,39 @@ test('delta copy counts hours and minutes', () => {
   assert.equal(formatDelta(0), '同一时刻')
   assert.equal(formatDelta(60), '快 1 小时')
   assert.equal(formatDelta(-150), '慢 2 小时 30 分')
+})
+
+test('named zones are discoverable by name and abbreviation', () => {
+  assert.deepEqual(browseGroups('zones', '', [])[0].entries, CLOCK_ZONES)
+  for (const query of ['太平洋时间', 'Pacific Time', 'pt', 'PST', 'PDT']) {
+    for (const mode of ['featured', 'zones', 'continent', 'country'] as const) {
+      assert.equal(browseGroups(mode, query, [])[0]?.entries[0]?.id, 'zone-pt')
+    }
+  }
+  const zoneIds = (query: string) => browseGroups('zones', query, [])[0]?.entries.map((entry) => entry.id)
+  assert.deepEqual(zoneIds(' UTC '), ['zone-utc'])
+  assert.deepEqual(zoneIds('cst'), ['zone-ct', 'zone-china'])
+  assert.equal(zoneIds('没有这个时区'), undefined)
+})
+
+test('Pacific Time follows the spring jump and autumn rollback', () => {
+  const pacific = CLOCK_ZONES.find((zone) => zone.abbreviation === 'PT')!
+  for (const [instant, hm, offset, season] of [
+    ['2026-03-08T09:59:00Z', '01:59', 'UTC-8', '标准时'],
+    ['2026-03-08T10:00:00Z', '03:00', 'UTC-7', '夏令时'],
+    ['2026-11-01T08:59:00Z', '01:59', 'UTC-7', '夏令时'],
+    ['2026-11-01T09:00:00Z', '01:00', 'UTC-8', '标准时']
+  ]) {
+    const face = clockFace(pacific, Date.parse(instant))
+    assert.deepEqual([face.hm, face.offsetLabel, face.seasonLabel], [hm, offset, season])
+  }
+})
+
+test('named zones persist alongside existing city preferences', () => {
+  const store = memory()
+  writeSelectedEntryId(store, 'zone-pt')
+  assert.equal(readSelectedEntry(store, 480, Date.UTC(2026, 0, 1)).name, '太平洋时间')
+  writeFeaturedIds(store, toggleFeatured(['tokyo'], 'zone-pt'))
+  const featured = featuredEntries(readFeaturedIds(store))
+  assert.deepEqual(browseGroups('featured', '', featured)[0].entries.map((entry) => entry.name), ['东京', '太平洋时间'])
 })

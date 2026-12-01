@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import * as api from '../lib/api'
 import {
   formatUsageLine,
@@ -20,8 +20,9 @@ import {
   shouldShowDshBalance
 } from '../lib/dshBalance'
 import SpendPanel from './SpendPanel.vue'
+import ToolMark from './ToolMark.vue'
 import { SPEND_PANEL_WIDTH, formatSpendLine, resolveSpendRange, sameSpendSnapshot, type SpendPreset } from '../lib/grokSpend'
-import { groupLiveByProject, toolTint } from '../lib/livePty'
+import { groupLiveByProject } from '../lib/livePty'
 import { currentPipeline, jumpToLive, selectedProject, store } from '../lib/store'
 import { GATE_LABEL, toolLabel } from '../lib/types'
 import type { DshBalance, GrokSpend, GrokUsage } from '../lib/types'
@@ -89,6 +90,7 @@ const spendFollowEnd = ref(true)
 
 const liveOpen = ref(false)
 const liveBtn = ref<HTMLElement | null>(null)
+const liveMenu = ref<HTMLElement | null>(null)
 const liveMenuStyle = ref<Record<string, string>>({})
 const spendOpen = ref(false)
 const spendBtn = ref<HTMLElement | null>(null)
@@ -103,21 +105,19 @@ const liveLabel = computed(() => {
   return `${n} 个终端`
 })
 
-function placeMenu(el: HTMLElement | null, width: number): Record<string, string> {
-  if (!el) return {}
-  const rect = el.getBoundingClientRect()
+function placeLiveMenu() {
+  if (!liveBtn.value) return
+  const rect = liveBtn.value.getBoundingClientRect()
+  const width = Math.min(440, window.innerWidth - 16)
   const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8)
-  return {
+  liveMenuStyle.value = {
     position: 'fixed',
     left: `${left}px`,
     bottom: `${Math.max(8, window.innerHeight - rect.top + 6)}px`,
     width: `${width}px`,
+    maxHeight: `min(520px, ${Math.max(0, rect.top - 14)}px)`,
     zIndex: '50'
   }
-}
-
-function placeLiveMenu() {
-  liveMenuStyle.value = placeMenu(liveBtn.value, 300)
 }
 
 function closeLiveMenu() {
@@ -145,11 +145,17 @@ function onResize() {
   if (spendOpen.value) placeSpendMenu()
 }
 
-function toggleLiveMenu() {
+async function toggleLiveMenu() {
   if (!liveCount.value) return
   closeSpendMenu()
   liveOpen.value = !liveOpen.value
-  if (liveOpen.value) placeLiveMenu()
+  if (liveOpen.value) {
+    placeLiveMenu()
+    await nextTick()
+    const target = liveMenu.value?.querySelector<HTMLButtonElement>('[aria-current="true"]')
+      ?? liveMenu.value?.querySelector<HTMLButtonElement>('.live-item')
+    target?.focus()
+  }
 }
 
 function toggleSpendMenu() {
@@ -181,6 +187,7 @@ function onDocClick() {
 
 function onKey(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (liveOpen.value) liveBtn.value?.focus()
     closeLiveMenu()
     closeSpendMenu()
   }
@@ -417,7 +424,7 @@ watch(liveCount, (n) => {
         class="link live-btn"
         :class="{ 'is-open': liveOpen }"
         :aria-expanded="liveOpen"
-        aria-haspopup="menu"
+        aria-haspopup="dialog"
         :title="liveOpen ? '收起终端列表' : '查看已打开的终端'"
         @click.stop="toggleLiveMenu"
       >
@@ -428,30 +435,48 @@ watch(liveCount, (n) => {
       <Teleport to="body">
         <div
           v-if="liveOpen"
+          ref="liveMenu"
           class="ad-menu live-menu"
-          role="menu"
+          role="dialog"
+          aria-labelledby="live-menu-heading"
           :style="liveMenuStyle"
           @click.stop
         >
-          <p class="live-kicker">已打开的终端</p>
-          <template v-for="group in liveGroups" :key="group.projectId">
-            <p class="live-project">{{ group.projectName }}</p>
-            <button
-              v-for="item in group.items"
-              :key="item.ptyId"
-              type="button"
-              role="menuitem"
-              class="ad-menu-item live-item"
-              :class="{ 'is-active': item.ptyId === store.activePtyId }"
-              @click="onJump(item.ptyId)"
-            >
-              <span class="live-main">
-                <span class="live-dot" :style="{ background: toolTint(item.toolId) }" aria-hidden="true" />
-                <span class="live-title">{{ item.title }}</span>
-              </span>
-              <span class="ad-menu-hint">{{ item.account ? 'Claude · ' + item.account.name : toolLabel(item.toolId) }}</span>
-            </button>
-          </template>
+          <header class="live-heading">
+            <h2 id="live-menu-heading">已打开的终端</h2>
+            <span>{{ liveCount }}</span>
+          </header>
+          <div class="live-list">
+            <section v-for="group in liveGroups" :key="group.projectId" class="live-group">
+              <h3 class="live-project" :title="group.projectName">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+                  <path d="M2 4a1 1 0 0 1 1-1h3l1.5 2H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z" />
+                </svg>
+                <span>{{ group.projectName }}</span>
+              </h3>
+              <button
+                v-for="item in group.items"
+                :key="item.ptyId"
+                type="button"
+                class="live-item"
+                :aria-current="item.ptyId === store.activePtyId || undefined"
+                @click="onJump(item.ptyId)"
+              >
+                <span class="live-icon" aria-hidden="true"><ToolMark :id="item.toolId" /></span>
+                <span class="live-details">
+                  <span class="live-title" :title="item.title">{{ item.title }}</span>
+                  <span class="live-meta">
+                    <span>{{ toolLabel(item.toolId) }}</span>
+                    <template v-if="item.account?.name">
+                      <span aria-hidden="true">·</span>
+                      <span class="live-account" :title="item.account.name">{{ item.account.name }}</span>
+                    </template>
+                  </span>
+                </span>
+                <span v-if="item.ptyId === store.activePtyId" class="live-current">当前</span>
+              </button>
+            </section>
+          </div>
         </div>
       </Teleport>
     </div>
@@ -707,41 +732,114 @@ watch(liveCount, (n) => {
 }
 
 .live-menu {
-  max-height: min(360px, calc(100vh - 48px));
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  background: var(--ad-float-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
-.live-kicker,
-.live-project {
+.live-heading {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ad-border);
+}
+
+.live-heading h2 {
   margin: 0;
-  padding: 6px 10px 4px;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--ad-faint);
+  font-size: var(--ad-font);
+  font-weight: 650;
+}
+
+.live-heading > span {
+  color: var(--ad-muted);
+  font: var(--ad-font-xs) var(--ad-mono);
+}
+
+.live-list {
+  overflow-y: auto;
+  padding: 4px 6px 6px;
+}
+
+.live-group + .live-group {
+  margin-top: 4px;
+  border-top: 1px solid var(--ad-border);
 }
 
 .live-project {
-  padding-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 9px 10px 5px;
+  font-size: var(--ad-font-xs);
+  font-weight: 500;
+  color: var(--ad-muted);
+}
+
+.live-project svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
 .live-item {
-  gap: 12px;
-}
-
-.live-main {
-  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  width: 100%;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  text-align: left;
+  color: var(--ad-text);
 }
 
-.live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
+.live-item:hover { background: var(--ad-hover); }
+.live-item[aria-current="true"] { background: var(--ad-selected); }
+.live-item:focus-visible { outline-offset: -2px; }
+
+.live-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
 }
 
+.live-details {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.live-title {
+  font-size: var(--ad-font);
+  line-height: 1.35;
+  font-weight: 550;
+}
+
+.live-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--ad-font-xs);
+  color: var(--ad-muted);
+  white-space: nowrap;
+}
+
+.live-current {
+  flex: none;
+  font-size: var(--ad-font-xs);
+  color: var(--ad-text);
+}
+
+.live-project > span,
+.live-account,
 .live-title {
   overflow: hidden;
   text-overflow: ellipsis;

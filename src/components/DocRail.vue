@@ -159,7 +159,7 @@ const title = (doc: SessionDoc) => doc.kind === 'summary' ? doc.title.replace(/^
       <div v-if="status === 'loading'" class="state muted" role="status">正在整理会话文档和总结…</div>
       <div v-else-if="status === 'error'" class="state"><p>{{ error }}</p><button type="button" class="btn btn-ghost btn-small" @click="loadDocs">重试</button></div>
       <div v-else-if="status === 'idle' || status === 'empty'" class="state empty-state"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h5M9 12h6m-6 4h6" /></svg><h3>{{ railSession ? '暂无会话资料' : '选择会话后查看文档' }}</h3><p>{{ emptyCopy }}</p></div>
-      <div v-else-if="!shown.length" class="state muted" role="status">{{ query.trim() ? '未找到匹配结果' : tab === 'files' ? '模型尚未交付 Markdown 结果文档，可查看每轮总结。' : '此会话暂无总结输出。' }}</div>
+      <div v-else-if="!shown.length" class="state muted" role="status">{{ query.trim() ? '未找到匹配结果' : tab === 'files' ? '模型尚未交付结果文档，可查看每轮总结。' : '此会话暂无总结输出。' }}</div>
       <ul v-else id="session-doc-list" class="docs" role="tabpanel" :aria-labelledby="tab === 'files' ? 'doc-files-tab' : 'doc-summaries-tab'">
         <li v-for="doc in shown" :key="doc.path"><button type="button" class="doc" :class="{ 'doc-summary': doc.kind === 'summary', 'doc-missing': doc.exists === false }" @click="emit('open', doc)">
           <span class="doc-top"><span class="ad-tag" :class="tagClass(doc.kind)">{{ doc.kind === 'summary' && doc.round ? `第 ${doc.round} 轮` : kindLabel(doc.kind) }}</span><span class="doc-time" :title="doc.updatedAt ? new Date(doc.updatedAt).toLocaleString() : ''">{{ relativeTime(doc.updatedAt) }}</span></span>
@@ -168,7 +168,7 @@ const title = (doc: SessionDoc) => doc.kind === 'summary' ? doc.title.replace(/^
           <span class="doc-path" :title="doc.relPath || doc.path">{{ doc.kind === 'summary' ? '已保存到本机 · 点击阅读全文' : doc.relPath || doc.path }}</span><span v-if="doc.exists === false" class="missing-label">结果文件已移动或删除</span>
         </button></li>
       </ul>
-      <footer><span>{{ tab === 'summaries' ? '每轮独立保存，重新打开会话可回看' : '仅展示模型最终答复中交付的 Markdown 文档' }}</span><button v-if="canCiteTurns" type="button" class="text-btn" @click="openCite">引用片段</button></footer>
+      <footer><span>{{ tab === 'summaries' ? '每轮独立保存，重新打开会话可回看' : railSession?.toolId === 'antigravity' ? '展示最终答复中交付的 Markdown 和 HTML 文档' : '仅展示模型最终答复中交付的 Markdown 文档' }}</span><button v-if="canCiteTurns" type="button" class="text-btn" @click="openCite">引用片段</button></footer>
     </div>
   </aside>
 </template>

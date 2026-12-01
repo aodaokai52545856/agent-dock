@@ -19,25 +19,31 @@ export type ContinentId =
 
 export type DstKind = 'none' | 'us' | 'eu' | 'au' | 'nz' | 'chatham' | 'cl' | 'eg' | 'il' | 'lh' | 'cu'
 
-export type ClockBrowse = 'featured' | 'continent' | 'country'
+export type ClockBrowse = 'featured' | 'zones' | 'continent' | 'country'
 
-export type ClockCity = {
+type ClockEntryBase = {
   id: string
-  city: string
-  cityEn: string
-  country: string
-  countryEn: string
-  continent: ContinentId
+  name: string
+  nameEn: string
   /** Standard-time offset east of UTC, in minutes. West is negative. */
   offsetMinutes: number
   dst: DstKind
   tags?: string[]
 }
 
+export type ClockCity = ClockEntryBase & {
+  country: string
+  countryEn: string
+  continent: ContinentId
+}
+
+type ClockZone = ClockEntryBase & { abbreviation: string }
+export type ClockEntry = ClockCity | ClockZone
+
 export type ClockGroup = {
   id: string
   label: string
-  cities: ClockCity[]
+  entries: ClockEntry[]
 }
 
 export type ClockStorage = {
@@ -147,8 +153,8 @@ function c(
 ): ClockCity {
   return {
     id,
-    city,
-    cityEn,
+    name: city,
+    nameEn: cityEn,
     country,
     countryEn,
     continent,
@@ -307,7 +313,25 @@ export const CLOCK_CITIES: readonly ClockCity[] = [
   c('mcmurdo', '麦克默多', 'McMurdo', '南极洲', 'Antarctica', 'antarctica', 720, 'nz', '南极')
 ]
 
-const CITY_BY_ID = new Map<string, ClockCity>(CLOCK_CITIES.map((city) => [city.id, city]))
+function zone(id: string, name: string, nameEn: string, abbreviation: string, offsetMinutes: number, dst: DstKind, ...tags: string[]): ClockZone {
+  return { id, name, nameEn, abbreviation, offsetMinutes, dst, tags }
+}
+
+export const CLOCK_ZONES: readonly ClockZone[] = [
+  zone('zone-pt', '太平洋时间', 'Pacific Time', 'PT', -480, 'us', 'PST', 'PDT', '美西时间', '美国西部时间', '太平洋时区'),
+  zone('zone-mt', '北美山地时间', 'Mountain Time', 'MT', -420, 'us', 'MST', 'MDT', '美国山地时间'),
+  zone('zone-ct', '北美中部时间', 'Central Time', 'CT', -360, 'us', 'CST', 'CDT', '美国中部时间'),
+  zone('zone-et', '北美东部时间', 'Eastern Time', 'ET', -300, 'us', 'EST', 'EDT', '美东时间', '美国东部时间'),
+  zone('zone-utc', '协调世界时', 'Coordinated Universal Time', 'UTC', 0, 'none', '世界协调时'),
+  zone('zone-gmt', '格林尼治时间', 'Greenwich Mean Time', 'GMT', 0, 'none', '格林威治时间', '格林尼治标准时间'),
+  zone('zone-cet', '中欧时间', 'Central European Time', 'CET', 60, 'eu', 'CEST', '欧洲中部时间'),
+  zone('zone-ist', '印度标准时间', 'India Standard Time', 'IST', 330, 'none', '印度时间'),
+  zone('zone-china', '北京时间', 'China Standard Time', 'CST', 480, 'none', '中国标准时间', '中国时间', 'Beijing Time'),
+  zone('zone-jst', '日本标准时间', 'Japan Standard Time', 'JST', 540, 'none', '日本时间')
+]
+
+const entries = [...CLOCK_CITIES, ...CLOCK_ZONES]
+const ENTRY_BY_ID = new Map<string, ClockEntry>(entries.map((entry) => [entry.id, entry]))
 
 const CONTINENT_LABEL = new Map(CONTINENTS.map((item) => [item.id, item.label]))
 
@@ -356,33 +380,31 @@ function offsetWords(minutes: number) {
   return words
 }
 
-function buildHaystack(city: ClockCity) {
+function buildHaystack(entry: ClockEntry) {
   const parts = [
-    city.city,
-    city.cityEn,
-    city.country,
-    city.countryEn,
-    continentLabel(city.continent),
-    ...(city.tags ?? []),
-    ...offsetWords(city.offsetMinutes),
-    ...offsetWords(city.offsetMinutes + DST_DELTA[city.dst])
+    entry.name,
+    entry.nameEn,
+    ...('abbreviation' in entry ? [entry.abbreviation] : [entry.country, entry.countryEn, continentLabel(entry.continent)]),
+    ...(entry.tags ?? []),
+    ...offsetWords(entry.offsetMinutes),
+    ...offsetWords(entry.offsetMinutes + DST_DELTA[entry.dst])
   ]
   return fold(parts.join(' '))
 }
 
-const SEARCH = new Map(CLOCK_CITIES.map((city) => [city.id, buildHaystack(city)]))
+const SEARCH = new Map(entries.map((entry) => [entry.id, buildHaystack(entry)]))
 
 const seenIds = new Set<string>()
-for (const city of CLOCK_CITIES) {
-  if (seenIds.has(city.id)) throw new Error(`duplicate clock city ${city.id}`)
-  seenIds.add(city.id)
+for (const entry of entries) {
+  if (seenIds.has(entry.id)) throw new Error(`duplicate clock entry ${entry.id}`)
+  seenIds.add(entry.id)
 }
 for (const id of DEFAULT_FEATURED_IDS) {
-  if (!CITY_BY_ID.has(id)) throw new Error(`missing featured city ${id}`)
+  if (!ENTRY_BY_ID.has(id)) throw new Error(`missing featured entry ${id}`)
 }
 
-export function cityById(id: string) {
-  return CITY_BY_ID.get(id)
+export function entryById(id: string) {
+  return ENTRY_BY_ID.get(id)
 }
 
 export function continentName(id: ContinentId) {
@@ -529,9 +551,9 @@ function isDst(kind: DstKind, utcMs: number, standardOffset: number) {
   }
 }
 
-export function effectiveOffsetMinutes(city: ClockCity, utcMs: number) {
-  if (city.dst === 'none') return city.offsetMinutes
-  return city.offsetMinutes + (isDst(city.dst, utcMs, city.offsetMinutes) ? DST_DELTA[city.dst] : 0)
+export function effectiveOffsetMinutes(entry: ClockEntry, utcMs: number) {
+  if (entry.dst === 'none') return entry.offsetMinutes
+  return entry.offsetMinutes + (isDst(entry.dst, utcMs, entry.offsetMinutes) ? DST_DELTA[entry.dst] : 0)
 }
 
 export function machineOffsetMinutes(date: Date) {
@@ -584,14 +606,14 @@ export function formatDateLine(clock: ZonedClock) {
   return `${clock.year}年${clock.month}月${clock.day}日 ${WEEKDAYS[clock.weekday]}`
 }
 
-export function clockFace(city: ClockCity, utcMs: number): ClockFace {
-  const offsetMinutes = effectiveOffsetMinutes(city, utcMs)
+export function clockFace(entry: ClockEntry, utcMs: number): ClockFace {
+  const offsetMinutes = effectiveOffsetMinutes(entry, utcMs)
   const clock = zonedClock(utcMs, offsetMinutes)
-  const daylight = city.dst !== 'none' && offsetMinutes !== city.offsetMinutes
+  const daylight = entry.dst !== 'none' && offsetMinutes !== entry.offsetMinutes
   return {
     offsetMinutes,
     daylight,
-    seasonLabel: city.dst === 'none' ? '' : daylight ? '夏令时' : '标准时',
+    seasonLabel: entry.dst === 'none' ? '' : daylight ? '夏令时' : '标准时',
     hm: formatHm(clock),
     hms: formatHm(clock, true),
     dateLine: formatDateLine(clock),
@@ -603,17 +625,17 @@ export function defaultFeaturedIds() {
   return [...DEFAULT_FEATURED_IDS]
 }
 
-export function featuredCities(customIds: readonly string[] | null) {
+export function featuredEntries(customIds: readonly string[] | null) {
   const ids = customIds ?? DEFAULT_FEATURED_IDS
-  const cities: ClockCity[] = []
+  const featured: ClockEntry[] = []
   const seen = new Set<string>()
   for (const id of ids) {
-    const city = CITY_BY_ID.get(id)
-    if (!city || seen.has(city.id)) continue
-    seen.add(city.id)
-    cities.push(city)
+    const entry = ENTRY_BY_ID.get(id)
+    if (!entry || seen.has(id)) continue
+    seen.add(id)
+    featured.push(entry)
   }
-  return cities
+  return featured
 }
 
 function sameIds(left: readonly string[], right: readonly string[]) {
@@ -621,7 +643,7 @@ function sameIds(left: readonly string[], right: readonly string[]) {
 }
 
 export function toggleFeatured(current: readonly string[] | null, id: string) {
-  if (!CITY_BY_ID.has(id)) return current ? [...current] : null
+  if (!ENTRY_BY_ID.has(id)) return current ? [...current] : null
   const next = current ? [...current] : defaultFeaturedIds()
   const index = next.indexOf(id)
   if (index >= 0) next.splice(index, 1)
@@ -629,11 +651,11 @@ export function toggleFeatured(current: readonly string[] | null, id: string) {
   return sameIds(next, DEFAULT_FEATURED_IDS) ? null : next
 }
 
-export function filterCities(cities: readonly ClockCity[], query: string) {
+export function filterEntries<T extends ClockEntry>(items: readonly T[], query: string): T[] {
   const tokens = fold(query).split(' ').filter(Boolean)
-  if (!tokens.length) return [...cities]
-  return cities.filter((city) => {
-    const hay = SEARCH.get(city.id) ?? ''
+  if (!tokens.length) return [...items]
+  return items.filter((entry) => {
+    const hay = SEARCH.get(entry.id) ?? ''
     return tokens.every((token) => hay.includes(token))
   })
 }
@@ -642,7 +664,7 @@ function sortCities(cities: readonly ClockCity[]) {
   return [...cities].sort((left, right) => {
     const byCountry = collator.compare(left.country, right.country)
     if (byCountry) return byCountry
-    return collator.compare(left.city, right.city)
+    return collator.compare(left.name, right.name)
   })
 }
 
@@ -658,7 +680,7 @@ export function groupCities(cities: readonly ClockCity[], mode: 'continent' | 'c
     for (const continent of CONTINENTS) {
       const list = buckets.get(continent.id)
       if (!list?.length) continue
-      groups.push({ id: continent.id, label: continent.label, cities: sortCities(list) })
+      groups.push({ id: continent.id, label: continent.label, entries: sortCities(list) })
     }
     return groups
   }
@@ -670,15 +692,34 @@ export function groupCities(cities: readonly ClockCity[], mode: 'continent' | 'c
   }
   return [...buckets.entries()]
     .sort((left, right) => collator.compare(left[0], right[0]))
-    .map(([country, list]) => ({ id: country, label: country, cities: sortCities(list) }))
+    .map(([country, list]) => ({ id: country, label: country, entries: sortCities(list) }))
+}
+
+export function browseGroups(mode: ClockBrowse, query: string, featured: ClockEntry[]): ClockGroup[] {
+  if (mode === 'featured' && !query.trim()) {
+    return featured.length ? [{ id: 'featured', label: '主流', entries: featured }] : []
+  }
+  const groups: ClockGroup[] = []
+  if (mode === 'zones' || query.trim()) {
+    const keyword = fold(query)
+    const exact = CLOCK_ZONES.filter((zone) =>
+      [zone.abbreviation, ...(zone.tags ?? [])].some((alias) => fold(alias) === keyword)
+    )
+    const zones = exact.length ? exact : filterEntries(CLOCK_ZONES, query)
+    if (zones.length) groups.push({ id: 'zones', label: '常用时区', entries: zones })
+  }
+  if (mode !== 'zones') {
+    groups.push(...groupCities(filterEntries(CLOCK_CITIES, query), mode === 'continent' ? 'continent' : 'country'))
+  }
+  return groups
 }
 
 export function suggestCity(localOffsetMinutes: number, utcMs: number) {
-  const featured = featuredCities(null).find((city) => effectiveOffsetMinutes(city, utcMs) === localOffsetMinutes)
+  const featured = featuredEntries(null).find((city) => effectiveOffsetMinutes(city, utcMs) === localOffsetMinutes)
   if (featured) return featured
   return (
     CLOCK_CITIES.find((city) => effectiveOffsetMinutes(city, utcMs) === localOffsetMinutes) ??
-    CITY_BY_ID.get('beijing')!
+    ENTRY_BY_ID.get('beijing')!
   )
 }
 
@@ -709,8 +750,8 @@ function removeItem(storage: ClockStorage | null | undefined, key: string) {
   }
 }
 
-export function parseSelectedCityId(raw: string | null) {
-  if (!raw || !CITY_BY_ID.has(raw)) return null
+export function parseSelectedEntryId(raw: string | null) {
+  if (!raw || !ENTRY_BY_ID.has(raw)) return null
   return raw
 }
 
@@ -725,21 +766,21 @@ export function parseFeaturedIds(raw: string | null) {
   if (!Array.isArray(parsed)) return null
   const ids: string[] = []
   for (const item of parsed) {
-    if (typeof item !== 'string' || !CITY_BY_ID.has(item) || ids.includes(item)) continue
+    if (typeof item !== 'string' || !ENTRY_BY_ID.has(item) || ids.includes(item)) continue
     ids.push(item)
   }
   if (!ids.length && parsed.length) return null
   return ids
 }
 
-export function readSelectedCity(storage: ClockStorage | null | undefined, localOffsetMinutes: number, utcMs: number) {
-  const id = parseSelectedCityId(readItem(storage, CLOCK_CITY_KEY))
-  if (id) return CITY_BY_ID.get(id)!
+export function readSelectedEntry(storage: ClockStorage | null | undefined, localOffsetMinutes: number, utcMs: number) {
+  const id = parseSelectedEntryId(readItem(storage, CLOCK_CITY_KEY))
+  if (id) return ENTRY_BY_ID.get(id)!
   return suggestCity(localOffsetMinutes, utcMs)
 }
 
-export function writeSelectedCityId(storage: ClockStorage | null | undefined, id: string) {
-  if (!CITY_BY_ID.has(id)) return
+export function writeSelectedEntryId(storage: ClockStorage | null | undefined, id: string) {
+  if (!ENTRY_BY_ID.has(id)) return
   writeItem(storage, CLOCK_CITY_KEY, id)
 }
 

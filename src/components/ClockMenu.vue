@@ -2,20 +2,19 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   CLOCK_CITIES,
+  browseGroups,
   clockFace,
   continentName,
-  featuredCities,
-  filterCities,
+  featuredEntries,
   formatDelta,
-  groupCities,
   machineOffsetMinutes,
   readFeaturedIds,
-  readSelectedCity,
+  readSelectedEntry,
   toggleFeatured,
   writeFeaturedIds,
-  writeSelectedCityId,
+  writeSelectedEntryId,
   type ClockBrowse,
-  type ClockCity,
+  type ClockEntry,
   type ClockStorage
 } from '../lib/worldClock'
 
@@ -33,7 +32,7 @@ const query = ref('')
 const now = ref(Date.now())
 const searchEl = ref<HTMLInputElement | null>(null)
 const featuredIds = ref<string[] | null>(null)
-const active = ref<ClockCity>(CLOCK_CITIES[0])
+const active = ref<ClockEntry>(CLOCK_CITIES[0])
 
 let timer = 0
 
@@ -48,42 +47,37 @@ function browserStorage(): ClockStorage | null {
 function loadPrefs() {
   const utc = Date.now()
   featuredIds.value = readFeaturedIds(browserStorage())
-  active.value = readSelectedCity(browserStorage(), machineOffsetMinutes(new Date(utc)), utc)
+  active.value = readSelectedEntry(browserStorage(), machineOffsetMinutes(new Date(utc)), utc)
 }
 
 const face = computed(() => clockFace(active.value, now.value))
-const featuredList = computed(() => featuredCities(featuredIds.value))
+const featuredList = computed(() => featuredEntries(featuredIds.value))
 const featuredSet = computed(() => new Set(featuredList.value.map((city) => city.id)))
 const customized = computed(() => featuredIds.value !== null)
 
-const browse = computed<'featured' | 'continent' | 'country'>(() => {
-  if (mode.value === 'featured' && query.value.trim()) return 'country'
-  return mode.value
+const groups = computed(() => browseGroups(mode.value, query.value, featuredList.value))
+const shownCount = computed(() => groups.value.reduce((sum, group) => sum + group.entries.length, 0))
+const activeDescription = computed(() => {
+  const entry = active.value
+  return 'abbreviation' in entry
+    ? `${entry.abbreviation} · ${entry.nameEn}`
+    : `${entry.country} · ${continentName(entry.continent)}`
 })
-
-const groups = computed(() => {
-  if (browse.value === 'featured') {
-    return featuredList.value.length ? [{ id: 'featured', label: '主流城市', cities: featuredList.value }] : []
-  }
-  return groupCities(filterCities(CLOCK_CITIES, query.value), browse.value)
-})
-
-const shownCount = computed(() => groups.value.reduce((sum, group) => sum + group.cities.length, 0))
 
 const vsMachine = computed(() => {
   const delta = face.value.offsetMinutes - machineOffsetMinutes(new Date(now.value))
   return delta === 0 ? '与本机同一时刻' : `比本机${formatDelta(delta)}`
 })
 
-const buttonLabel = computed(() => `时钟，${active.value.city} ${face.value.hm}`)
+const buttonLabel = computed(() => `时钟，${active.value.name} ${face.value.hm}`)
 
-function rowFace(city: ClockCity) {
-  return clockFace(city, now.value)
+function rowFace(entry: ClockEntry) {
+  return clockFace(entry, now.value)
 }
 
-function selectCity(city: ClockCity) {
-  active.value = city
-  writeSelectedCityId(browserStorage(), city.id)
+function selectEntry(entry: ClockEntry) {
+  active.value = entry
+  writeSelectedEntryId(browserStorage(), entry.id)
 }
 
 function onToggleFeatured(id: string) {
@@ -136,19 +130,19 @@ onUnmounted(() => {
       aria-haspopup="dialog"
       :aria-expanded="open"
       :aria-label="buttonLabel"
-      :title="`${active.city} ${face.dateLine} ${face.hms} ${face.offsetLabel}`"
+      :title="`${active.name} ${face.dateLine} ${face.hms} ${face.offsetLabel}`"
       @click="toggleOpen"
     >
       <span class="kicker">时钟</span>
-      <span class="clock-name">{{ active.city }}</span>
+      <span class="clock-name">{{ active.name }}</span>
       <span class="clock-hm">{{ face.hm }}</span>
     </button>
     <div v-if="open" class="ad-menu clock-panel" role="dialog" aria-label="世界时钟">
       <div class="readout">
         <div class="readout-top">
           <div class="readout-place">
-            <div class="readout-city">{{ active.city }}</div>
-            <div class="readout-meta">{{ active.country }} · {{ continentName(active.continent) }}</div>
+            <div class="readout-city">{{ active.name }}</div>
+            <div class="readout-meta">{{ activeDescription }}</div>
           </div>
           <button
             type="button"
@@ -177,9 +171,12 @@ onUnmounted(() => {
         aria-label="搜索城市、国家或时区"
       />
 
-      <div class="tabs" role="tablist" aria-label="城市分类">
+      <div class="tabs" role="tablist" aria-label="时钟分类">
         <button type="button" role="tab" class="tab" :class="{ 'is-on': mode === 'featured' }" :aria-selected="mode === 'featured'" @click="mode = 'featured'">
           主流
+        </button>
+        <button type="button" role="tab" class="tab" :class="{ 'is-on': mode === 'zones' }" :aria-selected="mode === 'zones'" @click="mode = 'zones'">
+          时区
         </button>
         <button type="button" role="tab" class="tab" :class="{ 'is-on': mode === 'continent' }" :aria-selected="mode === 'continent'" @click="mode = 'continent'">
           大洲
@@ -190,37 +187,38 @@ onUnmounted(() => {
       </div>
 
       <div class="meta-row">
-        <span>{{ shownCount }} 个城市</span>
+        <span>{{ shownCount }} 项</span>
         <button v-if="customized" type="button" class="text-btn" @click="restoreFeatured">恢复默认</button>
       </div>
 
       <div class="groups" :class="{ 'is-empty': shownCount === 0 }">
         <p v-if="shownCount === 0" class="empty">
-          {{ mode === 'featured' && !query.trim() ? '还没有主流城市。到大洲或国家里点星标添加。' : '没有匹配的城市' }}
+          {{ mode === 'featured' && !query.trim() ? '点城市或时区旁的星标即可添加到主流。' : '没有匹配结果' }}
         </p>
         <section v-for="group in groups" :key="group.id">
           <div class="glabel">{{ group.label }}</div>
-          <div v-for="city in group.cities" :key="city.id" class="row">
+          <div v-for="entry in group.entries" :key="entry.id" class="row">
             <button
               type="button"
               class="pick"
-              :class="{ 'is-active': city.id === active.id }"
-              @click="selectCity(city)"
+              :class="{ 'is-active': entry.id === active.id }"
+              @click="selectEntry(entry)"
             >
-              <span class="name">{{ city.city }}</span>
-              <span v-if="browse !== 'country'" class="country">{{ city.country }}</span>
-              <span class="hm">{{ rowFace(city).hm }}</span>
-              <span class="off">{{ rowFace(city).offsetLabel }}</span>
+              <span class="name">{{ entry.name }}</span>
+              <span v-if="'abbreviation' in entry" class="country">{{ entry.abbreviation }}</span>
+              <span v-else-if="group.label !== entry.country" class="country">{{ entry.country }}</span>
+              <span class="hm">{{ rowFace(entry).hm }}</span>
+              <span class="off">{{ rowFace(entry).offsetLabel }}</span>
             </button>
             <button
               type="button"
               class="star"
-              :class="{ 'is-on': featuredSet.has(city.id) }"
-              :aria-pressed="featuredSet.has(city.id)"
-              :aria-label="featuredSet.has(city.id) ? `移出主流：${city.city}` : `设为主流：${city.city}`"
-              @click="onToggleFeatured(city.id)"
+              :class="{ 'is-on': featuredSet.has(entry.id) }"
+              :aria-pressed="featuredSet.has(entry.id)"
+              :aria-label="featuredSet.has(entry.id) ? `移出主流：${entry.name}` : `设为主流：${entry.name}`"
+              @click="onToggleFeatured(entry.id)"
             >
-              {{ featuredSet.has(city.id) ? '★' : '☆' }}
+              {{ featuredSet.has(entry.id) ? '★' : '☆' }}
             </button>
           </div>
         </section>

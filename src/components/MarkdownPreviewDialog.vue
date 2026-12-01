@@ -52,7 +52,11 @@ let resizing: {
   target: HTMLElement
 } | null = null
 
-const html = computed(() => (body.value ? renderMarkdown(body.value.text) : ''))
+const isHtmlDocument = computed(() => /\.html?$/i.test(props.doc?.path || ''))
+const html = computed(() => (body.value && !isHtmlDocument.value ? renderMarkdown(body.value.text) : ''))
+const htmlPreview = computed(() => isHtmlDocument.value && body.value
+  ? `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">${body.value.text}`
+  : '')
 const characterCount = computed(() => body.value?.text.replace(/\s/g, '').length.toLocaleString() || '0')
 
 watch(
@@ -243,7 +247,7 @@ onBeforeUnmount(() => {
     >
       <header>
         <div class="heading">
-          <span class="eyebrow">{{ doc?.kind === 'summary' ? `第 ${doc.round || ''} 轮总结` : 'MARKDOWN 文档' }}</span>
+          <span class="eyebrow">{{ doc?.kind === 'summary' ? `第 ${doc.round || ''} 轮总结` : isHtmlDocument ? 'HTML 文档' : 'MARKDOWN 文档' }}</span>
           <h2 :title="doc?.title || body?.title || '文档'">{{ doc?.title || body?.title || '文档' }}</h2>
           <p class="hint" :title="body?.relPath || doc?.path">{{ body?.relPath || doc?.relPath || (doc?.kind === 'summary' ? '会话总结 · 已保存到本机' : doc?.path) }}</p>
         </div>
@@ -253,11 +257,11 @@ onBeforeUnmount(() => {
       <div class="reader-toolbar">
         <div role="tablist" aria-label="阅读模式">
           <button id="doc-rendered-tab" type="button" role="tab" :aria-selected="view === 'rendered'" aria-controls="doc-reading-content" @click="view = 'rendered'">阅读</button>
-          <button id="doc-source-tab" type="button" role="tab" :aria-selected="view === 'source'" aria-controls="doc-reading-content" @click="view = 'source'">Markdown 原文</button>
+          <button id="doc-source-tab" type="button" role="tab" :aria-selected="view === 'source'" aria-controls="doc-reading-content" @click="view = 'source'">{{ isHtmlDocument ? 'HTML 原文' : 'Markdown 原文' }}</button>
         </div>
         <div class="reader-options">
           <button v-if="view === 'rendered' && outline.length > 1" type="button" :aria-pressed="outlineOpen" aria-controls="doc-outline" @click="outlineOpen = !outlineOpen">目录</button>
-          <button v-if="view === 'rendered'" type="button" :aria-pressed="compact" title="切换紧凑排版" @click="compact = !compact">紧凑</button>
+          <button v-if="view === 'rendered' && !isHtmlDocument" type="button" :aria-pressed="compact" title="切换紧凑排版" @click="compact = !compact">紧凑</button>
           <span>{{ characterCount }} 字符</span>
         </div>
       </div>
@@ -272,7 +276,8 @@ onBeforeUnmount(() => {
           <h3>目录 <span>{{ outline.length }}</span></h3>
           <button v-for="item in outline" :key="item.id" type="button" :class="[`level-${item.level}`, { active: activeHeading === item.id }]" :aria-current="activeHeading === item.id ? 'location' : undefined" :title="item.text" @click="goToHeading(item.id)">{{ item.text }}</button>
         </nav>
-        <div ref="scrollRef" class="reading-scroll" @scroll.passive="updateActiveHeading"><article v-if="view === 'rendered'" ref="mdRef" class="md" v-html="html" /><pre v-else class="source">{{ body?.text }}</pre></div>
+        <iframe v-if="isHtmlDocument && view === 'rendered'" class="html-preview" sandbox="" referrerpolicy="no-referrer" :srcdoc="htmlPreview" :title="doc?.title || 'HTML 文档'" />
+        <div v-else ref="scrollRef" class="reading-scroll" @scroll.passive="updateActiveHeading"><article v-if="view === 'rendered'" ref="mdRef" class="md" v-html="html" /><pre v-else class="source">{{ body?.text }}</pre></div>
       </div>
 
       <div class="actions">
@@ -305,6 +310,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.html-preview { flex: 1; min-width: 0; border: 0; background: white; }
 .grip {
   position: absolute;
   z-index: 2;

@@ -29,6 +29,8 @@ struct Round {
     text: String,
     updated_at: i64,
     complete: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    html_documents: Vec<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -94,6 +96,7 @@ fn source(project: &Project, tool: ToolId, session: &str) -> Option<PathBuf> {
         }
         ToolId::Pi => tools::find_pi_session_file(&project.path, session),
         ToolId::Omp => tools::omp::find_session_file(&project.path, session),
+        ToolId::Antigravity => tools::antigravity::find_session_transcript(&project.path, session),
         ToolId::Opencode => Some(
             std::env::var_os("OPENCODE_DB")
                 .map(PathBuf::from)
@@ -106,7 +109,7 @@ fn source(project: &Project, tool: ToolId, session: &str) -> Option<PathBuf> {
                 })
                 .unwrap_or_else(|| tools::opencode_home().join("opencode.db")),
         ),
-        _ => None,
+        ToolId::Dsh => None,
     }
 }
 
@@ -163,7 +166,14 @@ fn list_in(
             changed |= collect_opencode(&mut archive, db, project, session)?;
         }
     }
-    if let Some(log) = log.filter(|p| p.is_file() && tool != ToolId::Opencode) {
+    if tool == ToolId::Antigravity {
+        if let Some(log) = log.filter(|p| p.is_file()) {
+            changed |= collect_antigravity(&mut archive, log, project)?;
+        }
+    }
+    if let Some(log) =
+        log.filter(|p| p.is_file() && !matches!(tool, ToolId::Opencode | ToolId::Antigravity))
+    {
         let meta = log.metadata().map_err(|e| e.to_string())?;
         let modified = tools::file_mtime_millis(log);
         let name = normalize_path(&log.to_string_lossy());
@@ -215,17 +225,24 @@ fn list_in(
         .rounds
         .iter()
         .filter(|round| round.complete)
-        .flat_map(|round| output_mentions(&round.text))
+        .flat_map(|round| {
+            output_mentions(&round.text, ".md")
+                .into_iter()
+                .chain(round.html_documents.iter().cloned())
+        })
         .collect();
     let previous = std::mem::take(&mut archive.documents);
-    collect_references(
-        &mut archive,
-        project,
+    // Native Antigravity artifacts live beside .system_generated, two levels above logs.
+    let session_dir = if tool == ToolId::Antigravity {
+        log.unwrap_or_else(|| Path::new(&archive.source))
+            .ancestors()
+            .nth(3)
+    } else {
         log.and_then(Path::parent)
-            .unwrap_or(Path::new(&project.path)),
-        tool,
-        mentions,
-    );
+    }
+    .unwrap_or(Path::new(&project.path))
+    .to_owned();
+    collect_references(&mut archive, project, &session_dir, tool, mentions);
     changed |= archive.documents != previous;
     if changed {
         save(&path, &archive)?;
@@ -271,6 +288,122 @@ fn fingerprint(path: &Path, len: u64) -> Result<String, String> {
         .and_then(|file| file.take(len).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     Ok(format!("{:x}", Sha256::digest(&bytes)))
+}
+
+// Agy can append a revision of an earlier step after a later user turn.
+// Replay the latest version of each conversational step in step-index order.
+fn collect_antigravity(
+    archive: &mut Archive,
+    log: &Path,
+    project: &Project,
+) -> Result<bool, String> {
+    let name = log.to_string_lossy();
+    let length = log.metadata().map_err(|e| e.to_string())?.len();
+    let modified = tools::file_mtime_millis(log);
+    if archive.source == name && archive.cursor == length && archive.modified == modified {
+        return Ok(false);
+    }
+    enum Step {
+        Prompt(String, i64),
+        Answer(String, i64),
+        Working(Vec<PathBuf>),
+    }
+    let mut steps = BTreeMap::new();
+    let file = fs::File::open(log).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(file.take(length));
+    let mut line = Vec::new();
+    while reader
+        .read_until(b'\n', &mut line)
+        .map_err(|e| e.to_string())?
+        != 0
+    {
+        let value = serde_json::from_slice::<Value>(&line);
+        line.clear();
+        let Ok(value) = value else { continue };
+        let Some(index) = value["step_index"].as_u64() else {
+            continue;
+        };
+        let content = value["content"].as_str().unwrap_or("").trim();
+        let at = tools::parse_time_value(&value["created_at"]).unwrap_or(0);
+        let done = value["status"] == "DONE";
+        let step = match value["type"].as_str() {
+            Some("USER_INPUT") if done && value["source"] == "USER_EXPLICIT" => {
+                let prompt = content
+                    .strip_prefix("<USER_REQUEST>")
+                    .map_or(content, |rest| {
+                        rest.split_once("</USER_REQUEST>")
+                            .map_or(rest, |(request, _)| request)
+                            .trim()
+                    });
+                Step::Prompt(prompt.to_owned(), at)
+            }
+            Some("PLANNER_RESPONSE")
+                if done
+                    && !content.is_empty()
+                    && !value["tool_calls"]
+                        .as_array()
+                        .is_some_and(|calls| !calls.is_empty()) =>
+            {
+                Step::Answer(content.to_owned(), at)
+            }
+            Some("PLANNER_RESPONSE") => {
+                let writes = value["tool_calls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|call| {
+                        done && matches!(call["name"].as_str(), Some("write_file" | "edit_file"))
+                    })
+                    .filter_map(|call| call["args"]["Path"].as_str())
+                    .map(|path| lexical(Path::new(&project.path).join(path)))
+                    .filter(|path| is_html_document(path))
+                    .collect();
+                Step::Working(writes)
+            }
+            _ => continue,
+        };
+        steps.insert(index, step);
+    }
+    archive.current = None;
+    let mut written_html = HashSet::new();
+    for (index, step) in steps {
+        match step {
+            Step::Prompt(prompt, at) => {
+                start_round(archive, &index.to_string(), prompt, at);
+                tool_call(archive);
+            }
+            Step::Answer(text, at) if archive.current.is_some() => {
+                // A reply can link both the reference template and the delivered HTML.
+                let documents = [".html", ".htm"]
+                    .into_iter()
+                    .filter(|_| !written_html.is_empty())
+                    .flat_map(|ext| output_mentions(&text, ext))
+                    .map(|path| {
+                        lexical(Path::new(&project.path).join(path))
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .filter(|path| written_html.contains(&normalize_path(path)))
+                    .collect::<std::collections::BTreeSet<_>>();
+                if let Some(round) = assistant(archive, text, at, false, true) {
+                    round.html_documents = documents.into_iter().collect();
+                }
+            }
+            Step::Working(paths) => {
+                written_html.extend(
+                    paths
+                        .iter()
+                        .map(|path| normalize_path(&path.to_string_lossy())),
+                );
+                tool_call(archive);
+            }
+            _ => {}
+        }
+    }
+    archive.source = name.into_owned();
+    archive.cursor = length;
+    archive.modified = modified;
+    Ok(true)
 }
 
 fn collect_opencode(
@@ -371,10 +504,11 @@ pub fn is_referenced(app: &AppHandle, project: &Project, path: &Path) -> Result<
     referenced_in(&storage(app)?, project, path)
 }
 fn referenced_in(root: &Path, project: &Project, path: &Path) -> Result<bool, String> {
-    if !path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    if !is_html_document(path)
+        && !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
     {
         return Ok(false);
     }
@@ -473,13 +607,16 @@ fn user(archive: &mut Archive, value: &Value, prompt: String, offset: u64) {
     }
     let raw_id = tools::first_string(value, &["uuid", "id", "turnId", "turn_id"])
         .unwrap_or_else(|| format!("{offset}:{prompt}"));
-    let id = digest(&raw_id);
+    start_round(archive, &raw_id, prompt, timestamp(value));
+}
+fn start_round(archive: &mut Archive, raw_id: &str, prompt: String, at: i64) {
+    let id = digest(raw_id);
     if !archive.rounds.iter().any(|r| r.id == id) {
         archive.rounds.push(Round {
             id: id.clone(),
             number: archive.rounds.len() + 1,
             prompt,
-            updated_at: timestamp(value),
+            updated_at: at,
             ..Round::default()
         });
     }
@@ -488,24 +625,29 @@ fn user(archive: &mut Archive, value: &Value, prompt: String, offset: u64) {
     }
     archive.current = Some(id);
 }
-fn assistant(archive: &mut Archive, text: String, at: i64, append: bool, complete: bool) {
+fn assistant(
+    archive: &mut Archive,
+    text: String,
+    at: i64,
+    append: bool,
+    complete: bool,
+) -> Option<&mut Round> {
     if archive.current.is_none() {
         user(archive, &Value::Null, "会话输出".into(), 0);
     }
-    if let Some(round) = archive
+    let round = archive
         .rounds
         .iter_mut()
-        .find(|r| Some(&r.id) == archive.current.as_ref())
-    {
-        if append && !round.text.is_empty() {
-            round.text.push('\n');
-            round.text.push_str(&text);
-        } else {
-            round.text = text;
-        }
-        round.updated_at = round.updated_at.max(at);
-        round.complete = complete;
+        .find(|r| Some(&r.id) == archive.current.as_ref())?;
+    if append && !round.text.is_empty() {
+        round.text.push('\n');
+        round.text.push_str(&text);
+    } else {
+        round.text = text;
     }
+    round.updated_at = round.updated_at.max(at);
+    round.complete = complete;
+    Some(round)
 }
 fn tool_call(archive: &mut Archive) {
     if let Some(round) = archive
@@ -514,6 +656,7 @@ fn tool_call(archive: &mut Archive) {
         .find(|r| Some(&r.id) == archive.current.as_ref())
     {
         round.text.clear();
+        round.html_documents.clear();
         round.complete = false;
     }
 }
@@ -658,7 +801,12 @@ fn decode_path(raw: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
-fn mentions(text: &str) -> Vec<String> {
+fn is_html_document(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+fn mentions(text: &str, suffix: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     // Explicit Markdown targets and quoted paths retain spaces in file names.
     for (open, close) in [
@@ -675,10 +823,10 @@ fn mentions(text: &str) -> Vec<String> {
             };
             let candidate = candidate.trim().trim_matches(['<', '>']);
             let lower = candidate.to_ascii_lowercase();
-            if let Some(end) = lower.rfind(".md") {
-                let next = lower.as_bytes().get(end + 3).copied();
+            if let Some(end) = lower.rfind(suffix).map(|i| i + suffix.len()) {
+                let next = lower.as_bytes().get(end).copied();
                 if next.is_none() || matches!(next, Some(b'#' | b':' | b'?' | b' ')) {
-                    found.push(candidate[..end + 3].into());
+                    found.push(candidate[..end].into());
                 }
             }
             rest = tail;
@@ -706,10 +854,10 @@ fn mentions(text: &str) -> Vec<String> {
             )
     }) {
         let lower = word.to_ascii_lowercase();
-        if let Some(end) = lower.find(".md") {
-            let next = lower.as_bytes().get(end + 3).copied();
+        if let Some(end) = lower.find(suffix).map(|i| i + suffix.len()) {
+            let next = lower.as_bytes().get(end).copied();
             if next.is_none() || matches!(next, Some(b'#' | b':' | b'?' | b',' | b'.')) {
-                found.push(word[..end + 3].into());
+                found.push(word[..end].into());
             }
         }
     }
@@ -719,7 +867,7 @@ fn mentions(text: &str) -> Vec<String> {
         .map(|p| decode_path(&p))
         .collect()
 }
-fn output_mentions(text: &str) -> Vec<String> {
+fn output_mentions(text: &str, suffix: &str) -> Vec<String> {
     // Code examples and shell snippets describe inputs, not delivered files.
     let mut fence: Option<(char, usize)> = None;
     let mut prose = String::new();
@@ -742,7 +890,7 @@ fn output_mentions(text: &str) -> Vec<String> {
             prose.push('\n');
         }
     }
-    mentions(&prose)
+    mentions(&prose, suffix)
         .into_iter()
         .filter(|path| {
             !path.starts_with('-')
@@ -750,7 +898,7 @@ fn output_mentions(text: &str) -> Vec<String> {
                 && Path::new(path)
                     .extension()
                     .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(&suffix[1..]))
         })
         .collect()
 }
@@ -872,10 +1020,11 @@ fn collect_reference(
     };
     let key = normalize_path(&path.to_string_lossy());
     let allowed = path.is_file()
-        && path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+        && (is_html_document(&path)
+            || path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md")));
     if !allowed {
         return;
     }
@@ -941,6 +1090,85 @@ mod tests {
     }
     fn answer(text: &str) -> Value {
         json!({"type":"assistant","timestamp":"2026-10-29T00:00:00Z","message":{"stop_reason":"end_turn","content":[{"type":"text","text":text}]}})
+    }
+
+    #[test]
+    fn antigravity_restores_completed_rounds_and_only_their_deliveries() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let p = project(&workspace);
+        let cache = root.path().join("archive");
+        let session = root.path().join("brain").join("session");
+        let logs = session.join(".system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        let log = logs.join("transcript_full.jsonl");
+        for file in ["input.md", "progress.md", "result.md"] {
+            fs::write(workspace.join(file), file).unwrap();
+        }
+        fs::write(session.join("walkthrough.md"), "walkthrough").unwrap();
+        for folder in ["reference", "output"] {
+            fs::create_dir(workspace.join(folder)).unwrap();
+            fs::write(workspace.join(folder).join("plan.html"), "<h1>Plan</h1>").unwrap();
+        }
+        let user = |i, question| {
+            json!({"step_index":i,"type":"USER_INPUT","source":"USER_EXPLICIT",
+            "content":format!("<USER_REQUEST>\n{question}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>extra</ADDITIONAL_METADATA>"),"status":"DONE"})
+        };
+        let reply = |i, content| {
+            json!({"step_index":i,"type":"PLANNER_RESPONSE","source":"MODEL",
+            "status":"DONE","created_at":"2026-11-30T12:00:00Z","content":content,"thinking":"progress.md"})
+        };
+        let mut progress = reply(5, "progress.md");
+        progress["tool_calls"] = json!([{"name":"read_file"}]);
+        write_log(
+            &log,
+            &[
+                user(0, "read input.md"),
+                json!({"step_index":1, "type":"PLANNER_RESPONSE", "status":"DONE",
+                    "tool_calls":[{"name":"write_file", "args":{"Path":"output/plan.html"}},
+                                  {"name":"read_file", "args":{"Path":"reference/plan.html"}}]}),
+                reply(2, "old reply"),
+                user(3, "next"),
+                progress,
+                json!({"step_index":6,"type":"GENERIC","content":"progress.md","status":"DONE"}),
+            ],
+        );
+        let list = |log| list_in(&cache, &p, ToolId::Antigravity, "session", log).unwrap();
+        let initial = list(Some(&log));
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].title, "第 1 轮 · read input.md");
+        let path = initial[0].path.clone();
+        let mut writer = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        writeln!(writer, "{}", reply(7, "second reply")).unwrap();
+        // An earlier step was revised after the second answer was written.
+        writeln!(
+            writer,
+            "{}",
+            reply(2, "See `result.md` and `walkthrough.md`. Used [template](reference/plan.html) to create [plan](output/plan.html).")
+        )
+        .unwrap();
+        let docs = list(Some(&log));
+        assert_eq!(docs.len(), 5);
+        assert_eq!(docs[0].excerpt.as_deref(), Some("second reply"));
+        assert_eq!(docs[1].path, path);
+        assert_eq!(docs[1].updated_at, 1796040000000);
+        assert_eq!(
+            docs[1].excerpt.as_deref(),
+            Some(read_in(&cache, &p, &path).unwrap().unwrap().text.as_str())
+        );
+        assert!(docs
+            .iter()
+            .any(|d| d.rel_path.as_deref() == Some("output/plan.html")));
+        for title in ["result", "walkthrough"] {
+            assert!(docs.iter().any(|d| d.title == title));
+        }
+        assert_eq!(docs, list(Some(&log)));
+        assert_eq!(docs, list(None));
+        let mut revision = reply(2, "progress.md");
+        revision["status"] = json!("ERROR");
+        writeln!(writer, "{revision}").unwrap();
+        assert_eq!(list(Some(&log)).len(), 1);
     }
 
     #[test]

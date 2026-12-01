@@ -1,4 +1,4 @@
-mod antigravity;
+pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub mod dsh;
 mod grokbuild;

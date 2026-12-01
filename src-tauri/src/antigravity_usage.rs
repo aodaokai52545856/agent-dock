@@ -67,11 +67,7 @@ fn scan_native(gemini: &Path, cache: &mut TranscriptCache) -> (Vec<UsageRecord>,
             else {
                 continue;
             };
-            let logs = session.path().join(".system_generated").join("logs");
-            let Some(path) = ["transcript_full.jsonl", "transcript.jsonl"]
-                .into_iter()
-                .filter_map(|file| logs.join(file).canonicalize().ok())
-                .find(|path| path.starts_with(&canonical_brain) && path.is_file())
+            let Some(path) = crate::tools::antigravity::transcript_path(&canonical_brain, &id)
             else {
                 continue;
             };

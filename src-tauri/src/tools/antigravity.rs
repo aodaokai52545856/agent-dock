@@ -13,6 +13,27 @@ use uuid::Uuid;
 
 const CLI_APP_DATA: &str = "antigravity-cli";
 
+pub(crate) fn find_session_transcript(cwd: &str, id: &str) -> Option<PathBuf> {
+    let root = dirs::home_dir()?.join(".gemini").join(CLI_APP_DATA);
+    find_transcript_in(&root, cwd, id)
+}
+
+fn find_transcript_in(root: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
+    if !canonical_id(id) || !list_sessions_in(root, cwd).iter().any(|row| row.id == id) {
+        return None;
+    }
+    transcript_path(&root.join("brain").canonicalize().ok()?, id)
+}
+
+pub(crate) fn transcript_path(canonical_brain: &Path, id: &str) -> Option<PathBuf> {
+    let session = canonical_brain.join(id);
+    let logs = session.join(".system_generated").join("logs");
+    ["transcript_full.jsonl", "transcript.jsonl"]
+        .iter()
+        .filter_map(|name| logs.join(name).canonicalize().ok())
+        .find(|file| file.starts_with(&session) && file.is_file())
+}
+
 pub fn list_sessions(cwd: &str) -> Result<Vec<SessionRow>, String> {
     let Some(home) = dirs::home_dir() else {
         return Ok(Vec::new());
@@ -286,6 +307,37 @@ mod tests {
     const WORKSPACE_URI: &str = "file:///projects/dock%20dev";
     #[cfg(not(windows))]
     const WORKSPACE: &str = "/projects/dock dev";
+
+    #[test]
+    fn transcript_lookup_uses_project_history_and_prefers_the_full_log() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("conversations")).unwrap();
+        fs::write(root.join("conversations").join(format!("{RECENT}.db")), []).unwrap();
+        fs::write(
+            root.join("history.jsonl"),
+            json!({
+                "conversationId": RECENT, "workspace": WORKSPACE, "timestamp": 1
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let logs = root
+            .join("brain")
+            .join(RECENT)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        for name in ["transcript.jsonl", "transcript_full.jsonl"] {
+            let file = logs.join(name);
+            fs::write(&file, []).unwrap();
+            assert_eq!(
+                find_transcript_in(root, WORKSPACE, RECENT),
+                Some(file.canonicalize().unwrap())
+            );
+        }
+        assert!(find_transcript_in(root, "/other-project", RECENT).is_none());
+        assert!(find_transcript_in(root, WORKSPACE, "../brain").is_none());
+    }
 
     #[test]
     fn reads_workspace_history_with_cli_cache_when_database_is_missing() {

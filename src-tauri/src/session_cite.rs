@@ -165,7 +165,7 @@ fn read_session_doc_with_reference(project: &Project, path: &str, referenced: bo
         return Err("文档不存在或已被删掉".into());
     }
     if !referenced && !path_allowed(&raw, project) {
-        return Err("只能读取当前项目、本机会话目录或会话明确引用的 Markdown 文档".into());
+        return Err("只能读取当前项目、本机会话目录或会话明确引用的文档".into());
     }
     let meta = fs::metadata(&raw).map_err(|err| format!("读取文档失败：{err}"))?;
     if meta.len() > DOC_BYTE_CAP {
