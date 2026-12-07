@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import CiteTurnDialog from './components/CiteTurnDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
+import AppExitDialog from './components/AppExitDialog.vue'
 import DocRail from './components/DocRail.vue'
 import LaunchStrip from './components/LaunchStrip.vue'
 import MarkdownPreviewDialog from './components/MarkdownPreviewDialog.vue'
@@ -30,7 +31,7 @@ import { rememberOmpMode } from './lib/ompMode'
 import TerminalPane from './components/TerminalPane.vue'
 import TextConvertFab from './components/TextConvertFab.vue'
 import UsagePane from './components/UsagePane.vue'
-const PostToolPane = defineAsyncComponent(() => import('./components/PostToolPane.vue'))
+const PostToolWorkspace = defineAsyncComponent(() => import('./components/PostToolWorkspace.vue'))
 const postToolOpened = ref(false)
 import * as api from './lib/api'
 import {
@@ -266,6 +267,11 @@ function askClose() {
   closingPtyId.value = store.activePtyId
   confirmMode.value = 'close'
   confirmOpen.value = true
+}
+
+function onExitWindowClosed(id: string) {
+  termRef.value?.dispose(id)
+  if (store.live.some(item => item.ptyId === id)) markPtyExit(id, { userClosed: true, skipRefresh: true })
 }
 
 function askCloseSession(sessionId: string, toolId: ToolId) {
@@ -868,7 +874,7 @@ const confirmCopy = () => {
         <UsagePane @antigravity-accounts="antigravityAccountOpen = true" />
       </div>
       <div v-if="postToolOpened" v-show="store.appMode === 'postTool'" class="workspace usage-ws">
-        <PostToolPane :active="store.appMode === 'postTool'" />
+        <PostToolWorkspace :active="store.appMode === 'postTool'" />
       </div>
     </div>
     <StatusBar
@@ -963,6 +969,7 @@ const confirmCopy = () => {
       @close="confirmOpen = false"
       @confirm="onConfirm"
     />
+    <AppExitDialog @closed="onExitWindowClosed" />
     <TextConvertFab v-show="store.appMode === 'console'" />
     <div v-if="store.toast" class="toast" role="status">{{ store.toast }}</div>
     <button

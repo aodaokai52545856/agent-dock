@@ -358,6 +358,17 @@ export async function ptyKill(ptyId: string): Promise<void> {
   return invoke('pty_kill', { ptyId })
 }
 
+export interface ExitWindow {
+  id: string
+  title: string
+  projectId: string | null
+  account: string | null
+}
+
+export const pendingAppExit = () => invoke<ExitWindow[] | null>('pending_app_exit')
+export const cancelAppExit = () => invoke<void>('cancel_app_exit')
+export const finishAppExit = () => invoke<ExitWindow[]>('finish_app_exit')
+
 export type DshEmbedBounds = {
   x: number
   y: number

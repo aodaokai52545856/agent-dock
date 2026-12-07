@@ -1,22 +1,26 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { relativeTime } from '../lib/format'
-import { clampOverlayBox, endPaneAnim, layout, sidebarPaneWidth, toggleProjects } from '../lib/layout'
+import { clampOverlayBox, endPaneAnim, layout, sidebarPaneWidth } from '../lib/layout'
 import { isFixedDshSession } from '../lib/dsh'
 import { copyableSessionId, isPendingSessionId } from '../lib/liveBind'
 import { clipboardWrite } from '../lib/api'
 import {
   SESSION_GROUP_COLLAPSE_KEY,
+  REMOVED_ACCOUNT_GROUPS_KEY,
   accountSessionGroups,
   groupBodyHidden,
+  isNamedAccountGroup,
   parseCollapsedGroups,
+  parseRemovedAccountGroups,
   serializeCollapsedGroups,
   sessionLiveFilterLabel,
   shouldShowSessionGroupHead,
   toggleCollapsedGroup,
-  type SessionGroupId
+  type SessionGroupId,
+  type RemovedAccountGroup
 } from '../lib/sessionGroups'
-import { liveDotForPty, liveDotTitle, projectLiveCounts, projectLiveDot, type LiveDotKind } from '../lib/livePulse'
+import { liveDotForPty, liveDotTitle, type LiveDotKind } from '../lib/livePulse'
 import { isCurrentSession, liveOfProject } from '../lib/livePty'
 import {
   allKeysSelected,
@@ -28,8 +32,10 @@ import {
   toggleVisibleSelection
 } from '../lib/sessionBatch'
 import { findLiveForSession, isSessionScanning, projectSessionRows, setSessionLiveOnly, setSessionToolFilter, showToast, store, visibleSessions } from '../lib/store'
-import { isToolInstalled, sessionFilterBlock, TOOLS, type SessionToolFilter, type ToolId } from '../lib/types'
+import { isToolInstalled, sessionFilterBlock, TOOLS, type SessionRow, type SessionToolFilter, type ToolId } from '../lib/types'
 import ToolMark from './ToolMark.vue'
+import SidebarProjectPicker from './SidebarProjectPicker.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 
 const emit = defineEmits<{
   add: []
@@ -57,7 +63,12 @@ defineProps<{
 const renaming = defineModel<string>('renaming', { default: '' })
 const draft = defineModel<string>('draft', { default: '' })
 const menu = ref<{ x: number; y: number; sessionId: string; toolId: ToolId; focus: number } | null>(null)
-const projectMenu = ref<{ x: number; y: number; projectId: string } | null>(null)
+const accountMenu = ref<{ x: number; y: number; group: RemovedAccountGroup } | null>(null)
+const removeTarget = ref<RemovedAccountGroup | null>(null)
+const revealGroup = ref<SessionGroupId | null>(null)
+const archivesOpen = ref(false)
+const removedGroups = ref(parseRemovedAccountGroups(typeof localStorage === 'undefined' ? null : localStorage.getItem(REMOVED_ACCOUNT_GROUPS_KEY)))
+const removedIds = computed(() => new Set<string>(removedGroups.value.map(group => group.id)))
 const MENU_WIDTH = 228
 const MENU_HEIGHT = 262
 const filterOpen = ref(false)
@@ -109,6 +120,7 @@ const groups = computed(() => {
         tool,
         error: liveFilter.value ? undefined : store.sessionErrors[tool.id]
       })))
+    .filter(group => !removedIds.value.has(group.id))
     .filter((group) => group.sessions.length || (!liveFilter.value && (
       group.error || store.sessionLoading[group.tool.id] ||
       (!store.sessionQuery.trim() && store.sessionToolFilter !== 'all')
@@ -117,8 +129,7 @@ const groups = computed(() => {
 
 const showGroupHeads = computed(() =>
   shouldShowSessionGroupHead(visibleTools.value.length, liveFilter.value) ||
-  groups.value.some((group) => group.tool.id === 'claude' ||
-    (group.tool.id === 'antigravity' && group.sessions.some((session) => session.account?.id)))
+  groups.value.some((group) => group.tool.id === 'claude' || isNamedAccountGroup(group.id))
 )
 
 const liveCount = computed(() => liveOfProject(store.live, store.selectedProjectId).length)
@@ -162,21 +173,13 @@ function sessionDot(sessionId: string, toolId: ToolId): LiveDotKind {
   return liveDotForPty(live, live ? store.ptyDataAt[live.ptyId] : undefined, now.value)
 }
 
-function projectDot(projectId: string): LiveDotKind {
-  return projectLiveDot(store.live, projectId, store.ptyDataAt, now.value)
-}
-
 function isPending(sessionId: string) {
   return isPendingSessionId(sessionId)
 }
 
-function projectCounts(projectId: string) {
-  return projectLiveCounts(store.live, projectId, store.ptyDataAt, now.value)
-}
-
 function closeMenu() {
   menu.value = null
-  projectMenu.value = null
+  accountMenu.value = null
 }
 
 function closeFilter() {
@@ -241,7 +244,7 @@ function openMenu(event: MouseEvent, sessionId: string, toolId: ToolId) {
   event.preventDefault()
   event.stopPropagation()
   closeFilter()
-  projectMenu.value = null
+  accountMenu.value = null
   const rect = event.type === 'click' ? (event.currentTarget as HTMLElement).getBoundingClientRect() : null
   const pos = menuBox(rect ? { clientX: rect.right, clientY: rect.bottom } : event, MENU_HEIGHT)
   menu.value = {
@@ -326,7 +329,7 @@ function askBatchDelete() {
 
 watch(
   () => store.selectedProjectId,
-  () => exitSelecting()
+  () => { exitSelecting(); closePopovers() }
 )
 
 watch(projectSessionRows, (rows) => {
@@ -389,18 +392,77 @@ function closeAllSessions(projectId?: string) {
   emit('close-all', projectId || store.selectedProjectId)
 }
 
-function openProjectMenu(event: MouseEvent, projectId: string) {
-  event.preventDefault()
-  event.stopPropagation()
-  closeFilter()
-  menu.value = null
-  const pos = menuBox(event, 52)
-  projectMenu.value = {
-    x: pos.x,
-    y: pos.y,
-    projectId
+function openAccountMenu(event: MouseEvent, id: SessionGroupId, label: string) {
+  const wasOpen = accountMenu.value?.group.id === id
+  closePopovers()
+  if (wasOpen || !isNamedAccountGroup(id)) return
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  accountMenu.value = {
+    ...menuBox({ clientX: rect.right - MENU_WIDTH, clientY: rect.bottom }, 48),
+    group: { id, label, projectId: store.selectedProjectId }
+  }
+  void nextTick(() => document.querySelector<HTMLButtonElement>('.account-menu button')?.focus())
+}
+
+function saveRemovedGroups(next: RemovedAccountGroup[]) {
+  try {
+    localStorage.setItem(REMOVED_ACCOUNT_GROUPS_KEY, JSON.stringify(next))
+    removedGroups.value = next
+    return true
+  } catch {
+    showToast('无法保存账号分组设置，请重试')
+    return false
   }
 }
+
+function removeAccount() {
+  const group = removeTarget.value
+  if (!group || !saveRemovedGroups([...removedGroups.value.filter(g => g.id !== group.id), group])) return
+  exitSelecting()
+  removeTarget.value = null
+  showToast('分组已移除，可在「已移除」中找回')
+}
+
+function rowAccountGroup(row: SessionRow) {
+  const account = (row.toolId === 'antigravity' && findLiveForSession(row.id, row.toolId)?.account) || row.account
+  return account ? row.toolId + ':' + account.id : null
+}
+
+const removeBody = computed(() => {
+  const group = removeTarget.value
+  if (!group) return ''
+  const count = projectSessionRows.value.filter(row => rowAccountGroup(row) === group.id).length
+  const running = store.live.filter(item => item.alive && item.toolId + ':' + item.account?.id === group.id).length
+  const active = running ? '已打开的 ' + running + ' 个终端会继续运行。' : ''
+  return '「' + group.label + '」及其全部会话将从所有项目的侧栏移除。当前项目有 ' + count + ' 个会话。' +
+    active + '历史记录保留，可在「会话 → 已移除」恢复。'
+})
+
+async function restoreAccount(group: RemovedAccountGroup) {
+  if (!saveRemovedGroups(removedGroups.value.filter(g => g.id !== group.id))) return
+  archivesOpen.value = false
+  const toolId = group.id.split(':')[0] as ToolId
+  const inCurrentProject = projectSessionRows.value.some(row => rowAccountGroup(row) === group.id)
+  if (!inCurrentProject && store.selectedProjectId !== group.projectId && store.projects.some(p => p.id === group.projectId)) {
+    emit('select', group.projectId)
+  }
+  store.sessionQuery = ''
+  setSessionLiveOnly(false)
+  if (isGroupCollapsed(group.id)) toggleGroup(group.id)
+  await setSessionToolFilter(toolId)
+  revealGroup.value = group.id
+  showToast('已恢复 ' + group.label)
+}
+
+watch([revealGroup, groups], () => {
+  const id = revealGroup.value
+  if (!id) return
+  const el = document.querySelector<HTMLButtonElement>('.group-title[data-group-id="' + CSS.escape(id) + '"]')
+  if (!el) return
+  el.focus({ preventScroll: true })
+  el.scrollIntoView({ block: 'nearest' })
+  revealGroup.value = null
+}, { flush: 'post' })
 
 function deleteSession() {
   const current = menu.value
@@ -459,7 +521,7 @@ function onKey(event: KeyboardEvent) {
       exitSelecting()
       return
     }
-    if (projectMenu.value && event.key === 'Escape') closeMenu()
+    if (accountMenu.value && event.key === 'Escape') closeMenu()
     return
   }
   if (event.key === 'Escape') {
@@ -529,59 +591,9 @@ onUnmounted(() => {
         新建会话
       </button>
 
-      <div class="block">
-        <div class="block-head">
-          <button type="button" class="fold-btn" :aria-expanded="!layout.projectsCollapsed" @click="toggleProjects">
-            <svg class="fold-caret" :class="{ 'is-closed': layout.projectsCollapsed }" viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M6 4.5 10 8l-4 3.5" />
-            </svg>
-            <span class="kicker">项目</span>
-          </button>
-          <button type="button" class="text-btn" @click="$emit('add')">添加</button>
-        </div>
-        <ul v-if="!layout.projectsCollapsed && store.projects.length" class="projects">
-          <li v-for="project in store.projects" :key="project.id">
-            <div
-              class="project"
-              :class="{
-                'project--active': store.selectedProjectId === project.id,
-                'project--live': projectDot(project.id) !== 'off',
-                'project--busy': projectDot(project.id) === 'busy'
-              }"
-              :title="liveDotTitle(projectDot(project.id), 'project') || undefined"
-              @contextmenu="openProjectMenu($event, project.id)"
-            >
-              <button type="button" class="project-main" @click="$emit('select', project.id)">
-                <svg class="glyph" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M2.5 5h4.1l1.1 1.3H13.5V12.5H2.5z" />
-                </svg>
-                <span class="project-body">
-                  <span class="project-name" :title="project.path">{{ project.name }}</span>
-                </span>
-                <span v-if="projectCounts(project.id).open" class="project-counts">
-                  <span
-                    class="project-live"
-                    :title="projectCounts(project.id).open + ' 个已打开窗口'"
-                  >
-                    {{ projectCounts(project.id).open }}
-                  </span>
-                  <span
-                    v-if="projectCounts(project.id).busy"
-                    class="project-busy"
-                    :title="projectCounts(project.id).busy + ' 个正在运行'"
-                  >
-                    {{ projectCounts(project.id).busy }}
-                  </span>
-                </span>
-              </button>
-              <div class="project-ops">
-                <button type="button" class="row-btn" @click.stop="$emit('edit', project.id)">编辑</button>
-                <button type="button" class="row-btn row-btn-danger" @click.stop="$emit('remove', project.id)">移除</button>
-              </div>
-            </div>
-          </li>
-        </ul>
-        <p v-else-if="!layout.projectsCollapsed" class="muted pad">还没有项目。先添加一个目录。</p>
+      <div class="block project-block">
+        <SidebarProjectPicker :now="now" @add="emit('add')" @edit="emit('edit', $event)" @remove="emit('remove', $event)"
+          @select="emit('select', $event)" @close-all="closeAllSessions" />
       </div>
 
       <div class="block block--sessions">
@@ -648,6 +660,9 @@ onUnmounted(() => {
               <span v-if="liveCount" class="live-filter-count">{{ liveCount }}</span>
             </button>
           </div>
+          <button type="button" class="text-btn archive-btn" aria-label="已移除的账号分组" @click="closePopovers(); archivesOpen = true">
+            已移除<span v-if="removedGroups.length"> {{ removedGroups.length }}</span>
+          </button>
           <button
             type="button"
             class="text-btn batch-btn"
@@ -701,29 +716,35 @@ onUnmounted(() => {
         <div v-else-if="!groups.length" class="muted session-empty" role="status">
           <p>{{ store.sessionQuery.trim() ? '未找到匹配的会话' : liveFilter ? '还没有打开的会话' : '暂无会话' }}</p>
           <button v-if="store.sessionQuery.trim()" type="button" class="btn btn-ghost btn-small" @click="store.sessionQuery = ''">清除搜索</button>
+          <button v-else-if="removedGroups.length" type="button" class="btn btn-ghost btn-small" @click="archivesOpen = true">查看已移除分组</button>
           <button v-else type="button" class="btn btn-ghost btn-small" @click="$emit('create')">新建会话</button>
         </div>
 
         <div v-else class="session-pane" :class="{ 'is-busy': store.sessionRefreshBusy }">
         <div class="groups">
           <section v-for="group in groups" :key="group.id" class="group">
-            <button
-              v-if="showGroupHeads"
-              type="button"
-              class="group-title"
-              :aria-expanded="!hideGroupBody(group.id)"
-              :title="isGroupCollapsed(group.id) ? '展开 ' + group.label : '折叠 ' + group.label"
-              @click="toggleGroup(group.id)"
-            >
-              <svg class="fold-caret" :class="{ 'is-closed': hideGroupBody(group.id) }" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M6 4.5 10 8l-4 3.5" />
-              </svg>
-              <span class="group-mark" aria-hidden="true">
-                <ToolMark :id="group.tool.id" />
-              </span>
-              <span class="group-label">{{ group.label }}</span>
-              <span class="group-count">{{ group.sessions.length }}</span>
-            </button>
+            <div v-if="showGroupHeads" class="group-head">
+              <button
+                type="button"
+                class="group-title"
+                :data-group-id="group.id"
+                :aria-expanded="!hideGroupBody(group.id)"
+                :title="isGroupCollapsed(group.id) ? '展开 ' + group.label : '折叠 ' + group.label"
+                @click="toggleGroup(group.id)"
+              >
+                <svg class="fold-caret" :class="{ 'is-closed': hideGroupBody(group.id) }" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M6 4.5 10 8l-4 3.5" />
+                </svg>
+                <span class="group-mark" aria-hidden="true">
+                  <ToolMark :id="group.tool.id" />
+                </span>
+                <span class="group-label">{{ group.label }}</span>
+                <span class="group-count">{{ group.sessions.length }}</span>
+              </button>
+              <button v-if="isNamedAccountGroup(group.id)" type="button" class="group-more" aria-haspopup="menu"
+                :aria-label="group.label + ' 的分组操作'" :aria-expanded="accountMenu?.group.id === group.id"
+                title="账号分组操作" @click.stop="openAccountMenu($event, group.id, group.label)">⋯</button>
+            </div>
             <div v-if="!hideGroupBody(group.id) && group.error" class="group-error">
               <p>{{ group.error.message }}</p>
               <button
@@ -889,23 +910,24 @@ onUnmounted(() => {
       </div>
     </Teleport>
     <Teleport to="body">
-      <div
-        v-if="projectMenu"
-        class="ad-menu menu"
-        role="menu"
-        :style="{ left: projectMenu.x + 'px', top: projectMenu.y + 'px', width: MENU_WIDTH + 'px' }"
-        @click.stop
-        @contextmenu.prevent
-      >
-        <button
-          type="button"
-          role="menuitem"
-          class="ad-menu-item"
-          :disabled="!liveOfProject(store.live, projectMenu.projectId).length"
-          @click="closeAllSessions(projectMenu.projectId)"
-        >
-          <span>关闭所有会话</span>
-        </button>
+      <div v-if="accountMenu" class="ad-menu menu account-menu" role="menu"
+        :style="{ left: accountMenu.x + 'px', top: accountMenu.y + 'px', width: MENU_WIDTH + 'px' }" @click.stop>
+        <button type="button" role="menuitem" class="ad-menu-item" @click="removeTarget = accountMenu.group; closeMenu()">从侧栏移除这个账号</button>
+      </div>
+      <ConfirmDialog :open="!!removeTarget" title="从侧栏移除账号分组？" :body="removeBody"
+        action="移除分组" danger @close="removeTarget = null" @confirm="removeAccount" />
+      <div v-if="archivesOpen" class="ad-mask" @click.self="archivesOpen = false">
+        <section v-modal="() => archivesOpen = false" class="ad-dialog archive-dialog" role="dialog" aria-modal="true" aria-label="已移除的账号分组">
+          <h2>已移除的账号分组</h2>
+          <p v-if="!removedGroups.length" class="muted">这里还没有已移除的账号分组。</p>
+          <ul v-else>
+            <li v-for="group in removedGroups" :key="group.id">
+              <span>{{ group.label }}</span>
+              <button type="button" class="btn btn-ghost btn-small" @click="restoreAccount(group)">恢复并查看</button>
+            </li>
+          </ul>
+          <button type="button" class="btn btn-ghost" data-modal-initial @click="archivesOpen = false">完成</button>
+        </section>
       </div>
     </Teleport>
   </aside>
@@ -976,6 +998,8 @@ onUnmounted(() => {
   border-bottom: none;
 }
 
+.project-block { padding-bottom:0; }
+
 .block-head {
   padding: 0 12px;
   height: 32px;
@@ -983,7 +1007,7 @@ onUnmounted(() => {
 
 .session-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   height: auto;
   min-height: 64px;
   flex-shrink: 0;
@@ -993,25 +1017,13 @@ onUnmounted(() => {
 
 .session-head .block-head-start { display: contents; }
 .session-head .kicker { grid-area: 1 / 1; overflow: visible; }
-.session-head .batch-btn { grid-area: 1 / 2; }
-.session-head .refresh-btn { grid-area: 1 / 3; }
-.session-head .tool-picker { grid-area: 2 / 1; }
-.session-head .live-filter { grid-area: 2 / 2 / 3 / 4; justify-self: end; }
+.session-head .archive-btn { grid-area: 1 / 2; white-space:nowrap; }
+.session-head .batch-btn { grid-area: 1 / 3; }
+.session-head .refresh-btn { grid-area: 1 / 4; }
+.session-head .tool-picker { grid-area: 2 / 1 / 3 / 3; }
+.session-head .live-filter { grid-area: 2 / 3 / 3 / 5; justify-self: end; }
 .session-head .tool-picker-btn { width: 100%; padding-left: 0; }
 
-.fold-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  height: 28px;
-  padding: 0 4px 0 0;
-  color: inherit;
-}
-
-.fold-btn:hover .kicker {
-  color: var(--ad-text);
-}
 
 .fold-caret {
   width: 12px;
@@ -1250,100 +1262,6 @@ onUnmounted(() => {
   color: var(--ad-text);
 }
 
-.projects {
-  list-style: none;
-  margin: 0;
-  padding: 0 8px;
-  max-height: 168px;
-  overflow: auto;
-}
-
-.project {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-bottom: 2px;
-  border-radius: 8px;
-}
-
-.project:hover,
-.project:focus-within {
-  background: var(--ad-hover);
-}
-
-.project--active {
-  background: var(--ad-selected);
-}
-
-.project-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  text-align: left;
-}
-
-.glyph {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
-  fill: none;
-  stroke: var(--ad-muted);
-  stroke-width: 1.2;
-  stroke-linejoin: round;
-}
-
-.project--active .glyph {
-  stroke: var(--ad-text);
-}
-
-
-
-.project-counts {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.project-live,
-.project-busy {
-  min-width: 16px;
-  height: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.project-live {
-  background: color-mix(in srgb, var(--ad-success) 16%, transparent);
-  color: var(--ad-success);
-}
-
-.project-busy {
-  background: color-mix(in srgb, var(--ad-busy) 18%, transparent);
-  color: var(--ad-busy);
-}
-
-.project-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-}
-
-.project-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ad-text);
-}
 
 .muted,
 .group-empty,
@@ -1356,29 +1274,6 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.project-ops {
-  display: flex;
-  gap: 2px;
-  padding-right: 6px;
-  flex-shrink: 0;
-}
-
-.row-btn {
-  height: 24px;
-  padding: 0 6px;
-  font-size: 12px;
-  color: var(--ad-muted);
-  border-radius: 6px;
-}
-
-.row-btn:hover {
-  color: var(--ad-text);
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.row-btn-danger:hover {
-  color: var(--ad-error);
-}
 
 .toolbar {
   display: flex;
@@ -1502,13 +1397,16 @@ onUnmounted(() => {
   margin-bottom: 12px;
 }
 
+.group-head { display:flex; align-items:center; margin:0 4px 4px 8px; }
+.group-more { flex-shrink:0; height:24px; width:24px; color:var(--ad-muted); border-radius:4px; }
+.group-more:hover { background:var(--ad-hover); color:var(--ad-text); }
 .group-title {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: calc(100% - 16px);
+  flex: 1;
+  min-width: 0;
   height: 24px;
-  margin: 0 8px 4px;
   padding: 0 4px;
   border-radius: var(--ad-radius-control);
   font-size: 11px;
@@ -1693,4 +1591,10 @@ onUnmounted(() => {
   position: fixed;
   z-index: 80;
 }
+.archive-dialog { width:440px; max-width:calc(100vw - 32px); }
+.archive-dialog ul { list-style:none; margin:12px 0; padding:0; max-height:50vh; overflow:auto; }
+.archive-dialog li { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid var(--ad-border); }
+.archive-dialog li span { overflow-wrap:anywhere; min-width:0; }
+.archive-dialog li button { flex-shrink:0; }
+.archive-dialog > button { display:block; margin:12px 0 0 auto; }
 </style>

@@ -1,3 +1,18 @@
+import type { Entry } from "./model";
+
+export function folderTrail(id: string, parents: ReadonlyMap<string, Entry>): Entry[] {
+  const trail: Entry[] = [];
+  const seen = new Set<string>();
+  while (id && !seen.has(id)) {
+    const entry = parents.get(id);
+    if (!entry) break;
+    seen.add(id);
+    trail.push(entry);
+    id = entry.parent;
+  }
+  return trail.reverse();
+}
+
 export const SIDEBAR_DEFAULT = 288;
 export const SIDEBAR_MIN = 224;
 export const SIDEBAR_MAX = 560;

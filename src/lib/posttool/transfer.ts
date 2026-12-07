@@ -220,6 +220,29 @@ export function importData(text: string): ImportResult {
   result.warnings = [...new Set(result.warnings)].slice(0, 50);
   return result;
 }
+function applyApifoxFolders(result: ImportResult, paths: Map<RequestDoc, string>) {
+  const folders = new Map<string, string>();
+  for (const [request, path] of paths) {
+    // Slash separates folders; escaped slashes and backslashes belong to the name.
+    for (const [part] of path.matchAll(/(?:\\[\\/]|[^/])+/g)) {
+      const name = part.replace(/\\([\\/])/g, "$1");
+      const key = request.parent + ":" + name;
+      let id = folders.get(key);
+      if (!id) {
+        if (result.documents.length + result.requests.length >= 10000)
+          throw new Error("单次导入最多 10,000 项");
+        const folder = record("folder", name, request.parent, {
+          name, auth: auth(undefined, result), ...scripts(),
+        });
+        result.documents.push(folder);
+        folders.set(key, folder.id);
+        id = folder.id;
+      }
+      request.parent = id;
+    }
+  }
+}
+
 function importOpenApi(data: Json): ImportResult {
   const result: ImportResult = { requests: [], documents: [], warnings: [] },
     collection = record(
@@ -229,6 +252,10 @@ function importOpenApi(data: Json): ImportResult {
       { variables: [], auth: freshRequest().auth },
     );
   result.documents.push(collection);
+  const hasApifoxExtension = (value?: Json) =>
+    Object.keys(value ?? {}).some(key => key.startsWith("x-apifox-"));
+  let isApifox = hasApifoxExtension(data) || hasApifoxExtension(data.info);
+  const folderPaths = new Map<RequestDoc, string>();
   const resolve = (value: Json, seen: string[] = []): Json => {
     if (!value?.$ref) return value ?? {};
     const ref = value.$ref as string;
@@ -251,6 +278,7 @@ function importOpenApi(data: Json): ImportResult {
   );
   for (const [path, itemValue] of Object.entries(data.paths ?? {})) {
     const item = resolve(itemValue as Json);
+    isApifox ||= hasApifoxExtension(item);
     for (const method of [
       "get",
       "post",
@@ -267,6 +295,10 @@ function importOpenApi(data: Json): ImportResult {
       const op = resolve(item[method]),
         doc = freshRequest();
       doc.parent = collection.id;
+      isApifox ||= hasApifoxExtension(op);
+      const firstTag = Array.isArray(op.tags) ? op.tags[0] : undefined;
+      const folder = Object.hasOwn(op, "x-apifox-folder") ? op["x-apifox-folder"] : firstTag;
+      if (typeof folder === "string" && folder) folderPaths.set(doc, folder);
       doc.name = String(
         op.summary ?? op.operationId ?? `${method.toUpperCase()} ${path}`,
       );
@@ -310,6 +342,7 @@ function importOpenApi(data: Json): ImportResult {
   }
   if (!result.requests.length)
     throw new Error("OpenAPI 文件没有可导入的 HTTP 操作");
+  if (isApifox) applyApifoxFolders(result, folderPaths);
   result.warnings = [...new Set(result.warnings)];
   return result;
 }

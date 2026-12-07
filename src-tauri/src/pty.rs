@@ -1,5 +1,6 @@
 use crate::platform::{self, posix_single_quote};
 use crate::antigravity_terminal::ConversationLog;
+use crate::process_tree::ProcessTree;
 use crate::proxy::proxy_env;
 use crate::state::{AppState, find_project};
 use crate::tools::{self, ToolId};
@@ -108,6 +109,7 @@ struct LivePty {
     master: Arc<Mutex<Box<dyn portable_pty::MasterPty + Send>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
+    tree: ProcessTree,
     conversation_log: Option<ConversationLog>,
     output: Arc<OutputFlow>,
 }
@@ -133,36 +135,7 @@ impl PtyHub {
             .values().filter(|p| p.account.as_ref().is_some_and(|a| a.id == account_id))
             .map(|p| p.id.clone()).collect();
         for id in ids {
-            let removed = self.sessions.lock().map_err(|_| "终端状态不可用")?.remove(&id);
-            let Some(mut pty) = removed else { continue };
-            let result = (|| -> Result<(), String> {
-                if pty.child.try_wait().map_err(|_| "无法检查此账号终端，请先手动关闭。")?.is_none() {
-                    #[cfg(windows)]
-                    {
-                        let pid = pty.child.process_id().ok_or("无法定位此账号终端进程。")?;
-                        let mut cmd = std::process::Command::new("taskkill.exe");
-                        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
-                        platform::apply_no_window(&mut cmd);
-                        let output = cmd.output().map_err(|_| "无法关闭此账号终端进程树，请先手动关闭。")?;
-                        if !output.status.success() && pty.child.try_wait().ok().flatten().is_none() {
-                            return Err("此账号终端尚未退出，已取消操作。".into());
-                        }
-                    }
-                    #[cfg(not(windows))]
-                    pty.child.kill().map_err(|_| "无法关闭此账号终端，已取消操作。")?;
-                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                    while pty.child.try_wait().map_err(|_| "无法确认此账号终端已退出。")?.is_none() {
-                        if std::time::Instant::now() >= deadline { return Err("等待此账号终端退出超时，已取消操作。".into()); }
-                        thread::sleep(Duration::from_millis(25));
-                    }
-                }
-                Ok(())
-            })();
-            if let Err(error) = result {
-                self.sessions.lock().map_err(|_| "终端状态不可用")?.insert(id, pty);
-                return Err(error);
-            }
-            drop(pty);
+            self.kill(&id)?;
             let _ = app.emit("pty-exit", PtyExit { pty_id: id });
         }
         Ok(())
@@ -185,7 +158,7 @@ impl PtyHub {
             let mut changed = Vec::new();
             if let Ok(mut sessions) = hub.sessions.lock() {
                 for (id, pty) in sessions.iter_mut() {
-                    if let Ok(Some(_)) = pty.child.try_wait() {
+                    if pty.tree.reap(pty.child.as_mut()) {
                         dead.push(id.clone());
                     } else if sync_conversation(pty) {
                         changed.push(live_info(pty));
@@ -241,21 +214,15 @@ impl PtyHub {
     }
 
     pub fn kill(&self, pty_id: &str) -> Result<(), String> {
-        let removed = self.sessions.lock().expect("pty lock").remove(pty_id);
-        if let Some(mut pty) = removed {
-            pty.output.stop();
-            #[cfg(windows)]
-            if pty.child.try_wait().ok().flatten().is_none() {
-                if let Some(pid)=pty.child.process_id() {
-                    let mut command=std::process::Command::new("taskkill.exe");
-                    command.args(["/PID",&pid.to_string(),"/T","/F"]);
-                    platform::apply_no_window(&mut command);
-                    let _=command.output();
-                }
+        let retired = {
+            let mut sessions = self.sessions.lock().map_err(|_| "终端状态不可用")?;
+            if let Some(pty) = sessions.get_mut(pty_id) {
+                pty.tree.terminate(pty.child.as_mut())?;
             }
-            let _ = pty.child.kill();
-            let _ = pty.child.wait();
-        }
+            sessions.remove(pty_id)
+        };
+        // Dropping the ConPTY master can wait for the output reader. Release the hub lock first.
+        drop(retired);
         Ok(())
     }
 
@@ -427,8 +394,10 @@ impl PtyHub {
             .master
             .take_writer()
             .map_err(|err| format!("无法写入终端：{err}"))?;
+        let _opening = crate::app_exit::starting()?;
         let child = pair.slave.spawn_command(cmd)
             .map_err(|err| format!("无法启动终端：{err}"))?;
+        let tree = ProcessTree::attach(child.process_id());
         let output = Arc::new(OutputFlow::default());
 
         let pty_id = Uuid::new_v4().to_string();
@@ -462,6 +431,7 @@ impl PtyHub {
                     master: Arc::new(Mutex::new(pair.master)),
                     writer: Arc::new(Mutex::new(writer)),
                     child,
+                    tree,
                     conversation_log,
                     output: output.clone(),
                 },
@@ -589,7 +559,7 @@ impl PtyHub {
         let retired = {
             let mut sessions = self.sessions.lock().expect("pty lock");
             let dead: Vec<_> = sessions.iter_mut()
-                .filter_map(|(id, pty)| matches!(pty.child.try_wait(), Ok(Some(_))).then(|| id.clone()))
+                .filter_map(|(id, pty)| pty.tree.reap(pty.child.as_mut()).then(|| id.clone()))
                 .collect();
             dead.into_iter().filter_map(|id| sessions.remove(&id)).collect::<Vec<_>>()
         };

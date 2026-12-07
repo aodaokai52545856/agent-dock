@@ -9,7 +9,8 @@ import {
 } from "../lib/posttool/model";
 import * as api from "../lib/posttool/api";
 import PostToolPairs from "./PostToolPairs.vue";
-const props = defineProps<{ entry: Entry }>();
+const props = defineProps<{ entry: Entry; projectId: string }>();
+const store = api.projectStore(props.projectId);
 const emit = defineEmits<{ close: []; saved: [] }>();
 const data = ref<{
   name: string;
@@ -35,7 +36,7 @@ onMounted(async () => {
   try {
     data.value = {
       ...data.value,
-      ...(await api.get<typeof data.value>(props.entry.id)),
+      ...(await store.get<typeof data.value>(props.entry.id)),
     };
   } catch (e) {
     error.value = String(e);
@@ -47,7 +48,7 @@ async function save() {
   saving.value = true;
   try {
     if (!data.value.name.trim()) throw new Error("名称不能为空");
-    await api.put({
+    await store.put({
       ...props.entry,
       name: data.value.name,
       updated: Date.now(),

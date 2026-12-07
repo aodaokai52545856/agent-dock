@@ -1,6 +1,6 @@
 use super::*;
 use crate::secret_box;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 #[derive(Deserialize, Serialize)]
@@ -8,7 +8,7 @@ struct KeyFile {
     protect: String,
     wrapped: Option<String>,
 }
-fn connect(dir: &Path) -> Result<Connection, String> {
+pub(super) fn connect(dir: &Path) -> Result<Connection, String> {
     std::fs::create_dir_all(dir).map_err(err)?;
     let db = Connection::open(dir.join("posttool.db")).map_err(err)?;
     db.busy_timeout(Duration::from_secs(5)).map_err(err)?;
@@ -115,42 +115,56 @@ pub(super) fn visit_collection_documents(
 #[tauri::command]
 pub async fn posttool_document_list(
     app: AppHandle,
+    project_id: Option<String>,
     kind: String,
     parent: Option<String>,
     search: String,
     page: u32,
 ) -> Result<Page, String> {
-    let dir = root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let dir = projects::project_dir(&app, project_id.as_deref())?;
         let db=connect(&dir)?;
         let filter = format!("%{}%", search.replace('\\',"\\\\").replace('%',"\\%").replace('_',"\\_"));
-        let where_sql="WHERE kind=?1 AND (?2 IS NULL OR parent=?2) AND (name LIKE ?3 ESCAPE '\\' OR url LIKE ?3 ESCAPE '\\')";
+        let where_sql="WHERE (kind=?1 OR (?1='history' AND kind='imported_history')) AND (?2 IS NULL OR parent=?2) AND (name LIKE ?3 ESCAPE '\\' OR url LIKE ?3 ESCAPE '\\')";
         let total=db.query_row(&format!("SELECT count(*) FROM documents {where_sql}"), params![kind,parent,filter], |r|r.get(0)).map_err(err)?;
-        let mut stmt=db.prepare(&format!("SELECT id,kind,parent,name,method,url,updated FROM documents {where_sql} ORDER BY updated DESC,id LIMIT 100 OFFSET ?4")).map_err(err)?;
+        let mut stmt=db.prepare(&format!("SELECT id,?1,parent,name,method,url,updated FROM documents {where_sql} ORDER BY updated DESC,id LIMIT 100 OFFSET ?4")).map_err(err)?;
         let rows=stmt.query_map(params![kind,parent,filter,(page as i64).min(100_000)*100], |r| Ok(Document {id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,name:r.get(3)?,method:r.get(4)?,url:r.get(5)?,updated:r.get(6)?,payload:Value::Null})).map_err(err)?;
         Ok(Page{items:rows.collect::<Result<Vec<_>,_>>().map_err(err)?,total})
     }).await.map_err(err)?
 }
 #[tauri::command]
-pub async fn posttool_document_get(app: AppHandle, id: String) -> Result<Value, String> {
-    let dir = root(&app)?;
+pub async fn posttool_document_get(
+    app: AppHandle,
+    project_id: Option<String>,
+    id: String,
+) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _lock = STORE_LOCK.lock().unwrap();
-        let db = connect(&dir)?;
-        let (payload, nonce): (Vec<u8>, Vec<u8>) = db
-            .query_row(
-                "SELECT payload,nonce FROM documents WHERE id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(err)?;
-        serde_json::from_slice(&secret_box::open(&key(&dir)?, &nonce, &payload)?).map_err(err)
+        let dir = projects::project_dir(&app, project_id.as_deref())?;
+        get_document(&dir, &id)
     })
     .await
     .map_err(err)?
 }
+
+pub(super) fn get_document(dir: &Path, id: &str) -> Result<Value, String> {
+    let _lock = STORE_LOCK.lock().unwrap();
+    let db = connect(dir)?;
+    let (payload, nonce): (Vec<u8>, Vec<u8>) = db
+        .query_row(
+            "SELECT payload,nonce FROM documents WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(err)?;
+    serde_json::from_slice(&secret_box::open(&key(dir)?, &nonce, &payload)?).map_err(err)
+}
+
 #[tauri::command]
-pub async fn posttool_document_put(app: AppHandle, document: Document) -> Result<(), String> {
+pub async fn posttool_document_put(
+    app: AppHandle,
+    project_id: Option<String>,
+    document: Document,
+) -> Result<(), String> {
     validate_id(&document.id)?;
     if !matches!(
         document.kind.as_str(),
@@ -162,8 +176,8 @@ pub async fn posttool_document_put(app: AppHandle, document: Document) -> Result
     if bytes.len() > 2 * 1024 * 1024 || document.name.len() > 1024 || document.url.len() > 8192 {
         return Err("文档超过大小上限".into());
     }
-    let dir = root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let dir = projects::project_dir(&app, project_id.as_deref())?;
         let _lock=STORE_LOCK.lock().unwrap(); let mut db=connect(&dir)?;
         let (nonce,payload)=secret_box::seal(&key(&dir)?,&bytes)?;
         let tx=db.transaction().map_err(err)?;
@@ -174,6 +188,21 @@ pub async fn posttool_document_put(app: AppHandle, document: Document) -> Result
 }
 
 pub(super) fn import_documents(dir: &Path, documents: Vec<Document>) -> Result<(), String> {
+    write_import(dir, documents, false).map(|_| ())
+}
+
+pub(super) fn import_history_documents(
+    dir: &Path,
+    documents: Vec<Document>,
+) -> Result<(usize, usize), String> {
+    write_import(dir, documents, true)
+}
+
+fn write_import(
+    dir: &Path,
+    documents: Vec<Document>,
+    history: bool,
+) -> Result<(usize, usize), String> {
     if documents.len() > 10_000 {
         return Err("单次导入最多 10,000 项".into());
     }
@@ -182,12 +211,25 @@ pub(super) fn import_documents(dir: &Path, documents: Vec<Document>) -> Result<(
     let master = key(dir)?;
     let tx = db.transaction().map_err(err)?;
     let mut total = 0;
+    let mut inserted = 0;
+    let mut enriched = 0;
+    let insert = "INSERT INTO documents(id,kind,parent,name,method,url,updated,payload,nonce) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)";
+    let insert = if history {
+        format!("{insert} ON CONFLICT(id) DO NOTHING")
+    } else {
+        insert.to_owned()
+    };
     for d in documents {
         validate_id(&d.id)?;
-        if !matches!(
-            d.kind.as_str(),
-            "request" | "collection" | "folder" | "environment" | "globals"
-        ) {
+        let allowed = if history {
+            d.kind == "imported_history" && d.updated > 0
+        } else {
+            matches!(
+                d.kind.as_str(),
+                "request" | "collection" | "folder" | "environment" | "globals"
+            )
+        };
+        if !allowed {
             return Err("导入文档类型无效".into());
         }
         let plain = serde_json::to_vec(&d.payload).map_err(err)?;
@@ -200,19 +242,58 @@ pub(super) fn import_documents(dir: &Path, documents: Vec<Document>) -> Result<(
             return Err("导入文档超过大小上限".into());
         }
         let (nonce, payload) = secret_box::seal(&master, &plain)?;
-        tx.execute("INSERT INTO documents(id,kind,parent,name,method,url,updated,payload,nonce) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![d.id,d.kind,d.parent,d.name,d.method,d.url,chrono::Utc::now().timestamp_millis(),payload,nonce]).map_err(err)?;
+        let updated = if history {
+            d.updated
+        } else {
+            chrono::Utc::now().timestamp_millis()
+        };
+        let added = tx
+            .execute(
+                &insert,
+                params![d.id, d.kind, d.parent, d.name, d.method, d.url, updated, payload, nonce],
+            )
+            .map_err(err)?;
+        inserted += added;
+        // A later import may explicitly opt in to the body omitted the first time.
+        if history && added == 0 && d.payload["request"]["bodyMode"] != "none" {
+            let previous: Option<(Vec<u8>, Vec<u8>)> = tx
+                .query_row(
+                    "SELECT nonce,payload FROM documents WHERE id=?1 AND kind='imported_history'",
+                    [&d.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(err)?;
+            if let Some((old_nonce, old_payload)) = previous {
+                let old: Value =
+                    serde_json::from_slice(&secret_box::open(&master, &old_nonce, &old_payload)?)
+                        .map_err(err)?;
+                if old["request"]["bodyMode"] == "none" {
+                    enriched += tx
+                        .execute(
+                            "UPDATE documents SET nonce=?1,payload=?2 WHERE id=?3",
+                            params![nonce, payload, d.id],
+                        )
+                        .map_err(err)?;
+                }
+            }
+        }
     }
-    tx.commit().map_err(err)
+    tx.commit().map_err(err)?;
+    Ok((inserted, enriched))
 }
 #[tauri::command]
 pub async fn posttool_document_import(
     app: AppHandle,
+    project_id: Option<String>,
     documents: Vec<Document>,
 ) -> Result<(), String> {
-    let dir = root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || import_documents(&dir, documents))
-        .await
-        .map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = projects::project_dir(&app, project_id.as_deref())?;
+        import_documents(&dir, documents)
+    })
+    .await
+    .map_err(err)?
 }
 
 #[cfg(test)]
@@ -263,21 +344,31 @@ mod tests {
     }
 }
 #[tauri::command]
-pub async fn posttool_document_delete(app: AppHandle, id: String) -> Result<(), String> {
-    let dir = root(&app)?;
+pub async fn posttool_document_delete(
+    app: AppHandle,
+    project_id: Option<String>,
+    id: String,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let dir = projects::project_dir(&app, project_id.as_deref())?;
         let _lock=STORE_LOCK.lock().unwrap(); let db=connect(&dir)?;
         // A recursive CTE deletes descendants atomically, without leaving orphaned requests.
         db.execute("WITH RECURSIVE descendants(id) AS (SELECT id FROM documents WHERE id=?1 UNION SELECT d.id FROM documents d JOIN descendants p ON d.parent=p.id) DELETE FROM documents WHERE id IN (SELECT id FROM descendants)",[id]).map_err(err)?; Ok(())
     }).await.map_err(err)?
 }
 #[tauri::command]
-pub async fn posttool_history_clear(app: AppHandle) -> Result<(), String> {
-    let dir = root(&app)?;
+pub async fn posttool_history_clear(
+    app: AppHandle,
+    project_id: Option<String>,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let dir = projects::project_dir(&app, project_id.as_deref())?;
         let _lock = STORE_LOCK.lock().unwrap();
         connect(&dir)?
-            .execute("DELETE FROM documents WHERE kind='history'", [])
+            .execute(
+                "DELETE FROM documents WHERE kind IN ('history','imported_history')",
+                [],
+            )
             .map_err(err)?;
         Ok(())
     })

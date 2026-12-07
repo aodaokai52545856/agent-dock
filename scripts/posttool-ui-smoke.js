@@ -12,17 +12,45 @@ async (page) => {
   );
   await page.goto("http://127.0.0.1:1426/posttool-smoke");
   await page.evaluate(async () => {
-    const documents = new Map(),
+    const defaultDocuments = new Map(),
+      projects = [{ id: "default", name: "默认项目" }],
+      projectDocuments = new Map([["default", defaultDocuments]]),
       responses = new Map(),
       cancelled = new Set(),
       calls = [],
       requests = [],
       copies = [];
     localStorage.removeItem("posttool.sidebarWidth.v1");
-    window.__posttoolSmoke = { documents, responses, calls, requests, copies, collectionCopies: [] };
+    localStorage.removeItem("posttool.activeProject.v1");
+    window.__posttoolSmoke = { documents: defaultDocuments, projectDocuments, responses, calls, requests, copies, collectionCopies: [] };
     window.__TAURI_INTERNALS__ = {
       invoke: async (command, args = {}) => {
         calls.push(command);
+        if (command === "posttool_project_list") return structuredClone(projects);
+        if (command === "posttool_project_create") {
+          const project = { id: crypto.randomUUID(), name: args.name };
+          projects.push(project);
+          projectDocuments.set(project.id, new Map());
+          return project;
+        }
+        const documents = projectDocuments.get(args.projectId ?? "default");
+        if (!documents) throw Error("Unknown project");
+        if (command === "posttool_history_preview") {
+          if (args.provider === "apifox") throw Error("未找到 Apifox 测试库");
+          return { groups: [{id: "source", name: "测试工作区", count: 1}], skipped: 0 };
+        }
+        if (command === "posttool_history_import") {
+          if (args.group !== "source" || args.provider !== "postman" || !args.includeBody || !args.projectId)
+            throw Error("Source or target selection lost");
+          const id = "imported-send";
+          const duplicate = documents.has(id);
+          documents.set(id, { id, kind: "history", parent: "", name: "从历史打开", method: "POST",
+            url: "https://import.example.test/api", updated: 1700000000000, payload: {
+              source: "Postman", status: 202, elapsedMs: 42, request: { id, name: "从历史打开",
+                method: "POST", url: "https://import.example.test/api", bodyMode: "json", body: '{"id":1}' }
+            } });
+          return { imported: Number(!duplicate), enriched: 0, duplicates: Number(duplicate), skipped: 0 };
+        }
         if (command === "posttool_copy_collection") {
           window.__posttoolSmoke.collectionCopies.push(JSON.parse(JSON.stringify(args)));
           const parents = new Set([args.id]);
@@ -152,6 +180,44 @@ async (page) => {
     const { mount } = await import("/scripts/posttool-ui-entry.ts");
     window.__posttoolApp = mount();
   });
+  const projectSelector = page.getByLabel("当前项目", { exact: true });
+  await page.getByLabel("请求名称", { exact: true }).fill("默认项目草稿");
+  await page.getByRole("button", { name: "新建项目", exact: true }).click();
+  await page.getByLabel("名称", { exact: true }).fill("接口调试");
+  await page.getByRole("dialog", { name: "新建项目" }).getByRole("button", { name: "保存", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="当前项目"]').selectedOptions[0].text === "接口调试");
+  await page.getByRole("button", { name: "新建集合", exact: true }).click();
+  await page.getByLabel("名称", { exact: true }).fill("新项目分组");
+  await page.getByRole("dialog", { name: "新建集合" }).getByRole("button", { name: "保存", exact: true }).click();
+  await page.locator(".pt-collections .pt-add-row").click();
+  await page.getByLabel("名称", { exact: true }).fill("子目录");
+  await page.getByRole("dialog", { name: "新建文件夹" }).getByRole("button", { name: "保存", exact: true }).click();
+  await page.locator(".pt-collections").getByRole("button", { name: "子目录", exact: true }).click();
+  await page.locator(".pt-side-actions").getByRole("button", { name: "新建请求", exact: true }).click();
+  if (await page.getByLabel("所属集合").locator("option:checked").textContent().then((t) => t.trim()) !== "新项目分组 / 子目录")
+    throw Error("New request did not use the selected nested folder");
+  await page.getByLabel("请求名称", { exact: true }).fill("新项目草稿");
+  await projectSelector.selectOption("default");
+  await page.getByRole("tab", { name: "草稿", exact: true }).click();
+  const entries = page.locator(".pt-entry-list");
+  await entries.getByText("默认项目草稿", { exact: true }).waitFor();
+  if (await entries.getByText("新项目草稿", { exact: true }).count()) throw Error("Drafts crossed projects");
+  await entries.getByText("默认项目草稿", { exact: true }).click();
+  await page.getByLabel("请求名称", { exact: true }).fill("继续编辑原草稿");
+  await projectSelector.selectOption({ label: "接口调试" });
+  await page.waitForFunction(() => localStorage.getItem("posttool.activeProject.v1") === document.querySelector('[aria-label="当前项目"]').value && document.querySelector('[aria-label="当前项目"]').value !== "default");
+  const drafts = await page.evaluate(() => [...window.__posttoolSmoke.documents.values()].filter((d) => d.kind === "draft").map((d) => d.name));
+  if (drafts.length !== 1 || drafts[0] !== "继续编辑原草稿") throw Error("Restoring a draft duplicated or discarded it");
+  await page.evaluate(async () => {
+    window.__posttoolApp.unmount();
+    window.__posttoolApp = (await import("/scripts/posttool-ui-entry.ts")).mount();
+  });
+  await projectSelector.waitFor();
+  if (await projectSelector.locator("option:checked").textContent() !== "接口调试") throw Error("Selected project did not survive restart");
+  await page.getByRole("tab", { name: "草稿", exact: true }).click();
+  await entries.getByText("新项目草稿", { exact: true }).waitFor();
+  await projectSelector.selectOption("default");
+  await page.waitForFunction(() => localStorage.getItem("posttool.activeProject.v1") === "default");
   const sidebarDivider = page.getByRole("separator", { name: "调整 postTool 左侧栏宽度" });
   const originalSidebar = await page.locator(".pt-sidebar").evaluate((el) => el.clientWidth);
   const grip = await sidebarDivider.boundingBox();
@@ -513,6 +579,24 @@ async (page) => {
   }
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+  const sendsBeforeImport = await page.evaluate(() => window.__posttoolSmoke.requests.length);
+  await page.getByRole("tab", {name: "历史", exact: true}).click();
+  await page.getByRole("button", {name: "导入历史", exact: true}).click();
+  const historyDialog = page.getByRole("dialog", {name: "导入发送历史"});
+  await historyDialog.getByRole("button", {name: "读取历史"}).click();
+  await historyDialog.getByText(/未找到 Apifox 测试库/).waitFor();
+  await historyDialog.getByLabel("来源客户端").selectOption("postman");
+  await historyDialog.getByRole("button", {name: "读取历史"}).click();
+  await historyDialog.getByLabel("来源工作区").selectOption("source");
+  await historyDialog.getByRole("checkbox").check();
+  await historyDialog.getByRole("button", {name: "导入 1 条历史"}).click();
+  await page.getByText("已导入 1 条历史。", {exact: true}).waitFor();
+  await page.locator(".pt-entry-info").filter({hasText: "从历史打开"}).click();
+  await page.getByText(/Postman · .*HTTP 202 · 42 ms/).waitFor();
+  if (await page.getByLabel("请求 URL", {exact: true}).inputValue() !== "https://import.example.test/api")
+    throw Error("Imported history is not editable");
+  if (await page.evaluate(() => window.__posttoolSmoke.requests.length) !== sendsBeforeImport)
+    throw Error("Importing or opening history sent a request");
   const result = await page.evaluate(() => ({
     commands: window.__posttoolSmoke.calls.length,
     documents: window.__posttoolSmoke.documents.size,

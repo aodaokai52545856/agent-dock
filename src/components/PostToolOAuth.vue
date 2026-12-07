@@ -11,7 +11,7 @@ import {
   type RequestDoc,
 } from "../lib/posttool/model";
 const auth = defineModel<Auth>({ required: true });
-const props = defineProps<{ request: RequestDoc }>();
+const props = defineProps<{ request: RequestDoc; projectId: string }>();
 if (!auth.value.oauth)
   auth.value.oauth = {
     grant: "code",
@@ -133,7 +133,7 @@ async function acquire(refresh = false) {
     spec.id = uid();
     requestId = spec.id;
     status.value = "正在获取 Token…";
-    const response = await api.send(spec);
+    const response = await api.send(spec, props.projectId);
     if (response.error) throw new Error(response.error);
     if (response.bytes > 128 * 1024) throw new Error("Token 响应超过 128 KiB");
     let text = "",

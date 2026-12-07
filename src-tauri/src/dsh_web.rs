@@ -1,6 +1,7 @@
 use crate::dsh_keys;
 use crate::dsh_web_guard::{self, PidRecord};
 use crate::platform;
+use crate::process_tree::ProcessTree;
 use crate::proxy::proxy_env;
 use crate::pty::{LivePtyInfo, PtyOpened};
 use crate::state::{AppState, find_project};
@@ -30,14 +31,13 @@ struct WebSession {
     url: String,
     opened_at: i64,
     child: Child,
+    tree: ProcessTree,
 }
 
 pub struct Hub {
     sessions: Mutex<HashMap<String, WebSession>>,
     shutting_down: AtomicBool,
     lock_path: Mutex<Option<PathBuf>>,
-    #[cfg(windows)]
-    job: Mutex<Option<KillJob>>,
 }
 
 impl Hub {
@@ -46,8 +46,6 @@ impl Hub {
             sessions: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
             lock_path: Mutex::new(None),
-            #[cfg(windows)]
-            job: Mutex::new(KillJob::new()),
         })
     }
 
@@ -75,12 +73,6 @@ impl Hub {
             let sessions = lock_sessions(&self.sessions);
             sessions.keys().cloned().collect()
         };
-        #[cfg(windows)]
-        if let Ok(mut job) = self.job.lock() {
-            // Closing the job kills every assigned process, including grandchildren
-            // that have koffi.node loaded. The replacement job covers the next open.
-            *job = KillJob::new();
-        }
         let mut released = Vec::new();
         for id in ids {
             if self.kill(&id).unwrap_or(false) {
@@ -96,14 +88,10 @@ impl Hub {
         }
         let mut sessions = lock_sessions(&self.sessions);
         for (_, mut session) in sessions.drain() {
-            let _ = kill_tree(&mut session.child);
+            let _ = session.tree.terminate(&mut session.child);
         }
         drop(sessions);
         self.write_lock_records(&[]);
-        #[cfg(windows)]
-        if let Ok(mut job) = self.job.lock() {
-            *job = None;
-        }
     }
 
     pub fn open(
@@ -194,18 +182,16 @@ impl Hub {
         platform::prepare_command(&mut cmd);
         platform::apply_no_window(&mut cmd);
 
+        let _opening = crate::app_exit::starting()?;
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = cmd
             .spawn()
             .map_err(|err| format!("无法启动 dsh web：{err}"))?;
-        #[cfg(windows)]
-        if let Ok(job) = self.job.lock() {
-            if let Some(job) = job.as_ref() {
-                let _ = job.assign(child.id());
-            }
-        }
+        let tree = ProcessTree::attach(Some(child.id()));
         self.remember_lock_pid(child.id());
         if self.shutting_down.load(Ordering::SeqCst) {
-            let _ = kill_tree(&mut child);
+            tree.terminate(&mut child)?;
             self.forget_lock_pid(child.id());
             return Err("Agent Dock 正在关闭，无法打开 DeepSeek Web。".into());
         }
@@ -222,7 +208,7 @@ impl Hub {
             }
             if started.elapsed() > URL_WAIT {
                 let pid = child.id();
-                let _ = kill_tree(&mut child);
+                tree.terminate(&mut child)?;
                 self.forget_lock_pid(pid);
                 let dump = log.lock().expect("dsh web log").clone();
                 let tail = dump.chars().rev().take(1200).collect::<String>().chars().rev().collect::<String>();
@@ -234,6 +220,7 @@ impl Hub {
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
+                    tree.terminate(&mut child)?;
                     self.forget_lock_pid(child.id());
                     let dump = log.lock().expect("dsh web log").clone();
                     return Err(format!(
@@ -244,7 +231,11 @@ impl Hub {
                     ));
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(120)),
-                Err(err) => return Err(format!("无法确认 dsh web 状态：{err}")),
+                Err(err) => {
+                    tree.terminate(&mut child)?;
+                    self.forget_lock_pid(child.id());
+                    return Err(format!("无法确认 dsh web 状态：{err}"));
+                }
             }
         };
 
@@ -257,7 +248,7 @@ impl Hub {
         };
         let key = format!("{project_id}|dsh|web");
         if self.shutting_down.load(Ordering::SeqCst) {
-            let _ = kill_tree(&mut child);
+            tree.terminate(&mut child)?;
             self.forget_lock_pid(child.id());
             return Err("Agent Dock 正在关闭，无法打开 DeepSeek Web。".into());
         }
@@ -274,6 +265,7 @@ impl Hub {
                     url: url.clone(),
                     opened_at,
                     child,
+                    tree,
                 },
             );
         }
@@ -317,12 +309,13 @@ impl Hub {
 
     pub fn kill(&self, id: &str) -> Result<bool, String> {
         let mut sessions = lock_sessions(&self.sessions);
-        let Some(mut session) = sessions.remove(id) else {
+        let Some(session) = sessions.get_mut(id) else {
             return Ok(false);
         };
         let pid = session.child.id();
-        kill_tree(&mut session.child)
+        session.tree.terminate(&mut session.child)
             .map_err(|err| format!("无法关闭 DeepSeek Web：{err}"))?;
+        sessions.remove(id);
         drop(sessions);
         self.forget_lock_pid(pid);
         Ok(true)
@@ -543,20 +536,13 @@ fn spawn_pipe<T: std::io::Read + Send + 'static>(pipe: Option<T>, log: Arc<Mutex
 fn reap(sessions: &mut HashMap<String, WebSession>) {
     let mut dead = Vec::new();
     for (id, session) in sessions.iter_mut() {
-        if let Ok(Some(_)) = session.child.try_wait() {
+        if session.tree.reap(&mut session.child) {
             dead.push(id.clone());
         }
     }
     for id in dead {
         sessions.remove(&id);
     }
-}
-
-fn kill_tree(child: &mut Child) -> Result<(), String> {
-    kill_pid(child.id());
-    let _ = child.kill();
-    let _ = child.wait();
-    Ok(())
 }
 
 pub(crate) fn kill_pid(pid: u32) {
@@ -579,75 +565,6 @@ pub(crate) fn kill_pid(pid: u32) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-    }
-}
-
-#[cfg(windows)]
-struct KillJob {
-    handle: isize,
-}
-
-#[cfg(windows)]
-unsafe impl Send for KillJob {}
-
-#[cfg(windows)]
-impl KillJob {
-    fn new() -> Option<Self> {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if handle.is_null() {
-            return None;
-        }
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let ok = unsafe {
-            SetInformationJobObject(
-                handle,
-                JobObjectExtendedLimitInformation,
-                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-        };
-        if ok == 0 {
-            unsafe {
-                CloseHandle(handle);
-            }
-            return None;
-        }
-        Some(Self {
-            handle: handle as isize,
-        })
-    }
-
-    fn assign(&self, pid: u32) -> bool {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
-        let proc = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
-        if proc.is_null() {
-            return false;
-        }
-        let ok = unsafe { AssignProcessToJobObject(self.handle as _, proc) };
-        unsafe {
-            CloseHandle(proc);
-        }
-        ok != 0
-    }
-}
-
-#[cfg(windows)]
-impl Drop for KillJob {
-    fn drop(&mut self) {
-        if self.handle != 0 {
-            unsafe {
-                windows_sys::Win32::Foundation::CloseHandle(self.handle as _);
-            }
-            self.handle = 0;
-        }
     }
 }
 

@@ -3,6 +3,7 @@ mod antigravity_terminal;
 mod antigravity_tools_install;
 mod antigravity_usage;
 mod app_update;
+mod app_exit;
 mod bridge;
 mod clipboard;
 mod ccswitch;
@@ -25,6 +26,7 @@ mod grok_usage;
 mod usage;
 mod path_norm;
 mod platform;
+mod process_tree;
 mod proxy;
 mod pty;
 mod session_cite;
@@ -1002,6 +1004,7 @@ async fn pty_kill(
     let hub = hub.inner().clone();
     let web = web.inner().clone();
     let web_killed = tauri::async_runtime::spawn_blocking(move || {
+        if pty_id.starts_with("login-") { app_exit::close_login(&pty_id)?; return Ok(false); }
         if web.kill(&pty_id)? { return Ok(true); }
         if pty_id.starts_with("omp-") { omp_rpc::global().close(&pty_id)?; }
         else { hub.kill(&pty_id)?; }
@@ -1269,12 +1272,7 @@ pub fn run() {
                     let _ = win.set_shadow(true);
                 }
                 let closer = app.handle().clone();
-                window_chrome::attach(&win, move || {
-                    if closer.state::<Arc<version_tasks::Hub>>().running() { return false; }
-                    omp_rpc::global().close_all();
-                    dsh_web::shutdown_app(&closer);
-                    true
-                });
+                window_chrome::attach(&win, move || app_exit::request(&closer, true));
             }
             Ok(())
         })
@@ -1297,12 +1295,16 @@ pub fn run() {
             posttool::posttool_response_save,
             posttool::copy::posttool_copy_requests,
             posttool::copy::posttool_copy_collection,
+            posttool::projects::posttool_project_list,
+            posttool::projects::posttool_project_create,
             posttool::storage::posttool_document_list,
             posttool::storage::posttool_document_get,
             posttool::storage::posttool_document_put,
             posttool::storage::posttool_document_import,
             posttool::storage::posttool_document_delete,
             posttool::storage::posttool_history_clear,
+            posttool::history::posttool_history_preview,
+            posttool::history::posttool_history_import,
             posttool::storage::posttool_file_read,
             posttool::storage::posttool_parse_definition,
             posttool::storage::posttool_file_write,
@@ -1387,6 +1389,9 @@ pub fn run() {
             pty_reset_output,
             pty_resize,
             pty_kill,
+            app_exit::pending_app_exit,
+            app_exit::cancel_app_exit,
+            app_exit::finish_app_exit,
             dsh_embed_open,
             dsh_embed_set_bounds,
             dsh_embed_set_visible,
@@ -1411,10 +1416,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Agent Dock")
         .run(|app, event| {
-            if matches!(
-                event,
-                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-            ) {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                // DeepSeek Web adds a second webview to the same native window.
+                if app.get_window("main").is_some() && !app_exit::request(app, code.is_none()) {
+                    api.prevent_exit();
+                }
+            }
+            if matches!(event, tauri::RunEvent::Exit) {
+                app_exit::close_remaining_logins();
                 omp_rpc::global().close_all();
                 posttool::shutdown();
                 app.state::<Arc<PtyHub>>().close_all();

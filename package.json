@@ -1,10 +1,10 @@
 {
   "name": "agent-dock",
   "private": true,
-  "version": "0.1.30",
+  "version": "0.1.31",
   "type": "module",
   "scripts": {
-    "test:posttool": "node --experimental-strip-types src/lib/posttool/model.test.ts",
+    "test:posttool": "node --experimental-strip-types src/lib/posttool/model.test.ts && node --test src-tauri/src/posttool/history/apifox_projection.test.mjs",
     "test:omp": "node --experimental-strip-types src/lib/omp.test.ts && node --experimental-strip-types src/lib/ompPresentation.test.ts",
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",

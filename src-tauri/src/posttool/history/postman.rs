@@ -1,0 +1,512 @@
+use super::{chromium, HistoryBatch, HistoryPair, HistoryRow};
+use serde_json::Value;
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+const FILE_DB: &str = "file__0.indexeddb.leveldb";
+const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_HISTORY: usize = 10_000;
+
+pub(super) fn read(path: Option<&Path>, include_body: bool) -> Result<HistoryBatch, String> {
+    if let Some(file) = path.filter(|p| p.is_file()) {
+        let mut bytes = Vec::new();
+        fs::File::open(file)
+            .and_then(|f| f.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|_| "无法读取 Postman 历史 JSON 文件")?;
+        if bytes.len() as u64 > MAX_JSON_BYTES {
+            return Err("Postman 历史 JSON 超过 16 MiB".into());
+        }
+        let data: Value =
+            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+                .map_err(|_| "请选择有效的 Postman 历史 JSON 文件或桌面数据目录")?;
+        return parse(&data, include_body);
+    }
+    let roots = match path {
+        Some(path) => vec![path.to_owned()],
+        None => default_roots(),
+    };
+    let mut databases = BTreeSet::new();
+    for root in roots {
+        locate(&root, &mut databases)?;
+    }
+    if databases.is_empty() {
+        return Err(
+            "未找到 Postman 本地历史库。请选择 Postman 数据目录、IndexedDB 目录或历史 JSON 文件。"
+                .into(),
+        );
+    }
+    let mut result = HistoryBatch::default();
+    let mut seen = HashSet::new();
+    let mut has_history_store = false;
+    for db in databases {
+        let data = chromium::read_postman(&db, include_body)?;
+        // An Electron shell may have an IndexedDB profile alongside the
+        // signed-in/offline partitions which actually contain the history.
+        if !data["history"].is_array() {
+            continue;
+        }
+        has_history_store = true;
+        let batch = parse(&data, include_body)?;
+        result.skipped += batch.skipped;
+        for row in batch.rows {
+            if seen.insert((row.group.clone(), row.id.clone())) {
+                if result.rows.len() == MAX_HISTORY {
+                    return Err("Postman 本地历史超过 10,000 条，请单独选择分区".into());
+                }
+                result.rows.push(row);
+            }
+        }
+    }
+    if !has_history_store {
+        return Err(
+            "所选 Postman 数据目录中没有可读取的本地历史表。可另选桌面分区或历史 JSON 文件。"
+                .into(),
+        );
+    }
+    Ok(result)
+}
+
+fn default_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(config) = dirs::config_dir() {
+        roots.push(config.join("Postman"));
+        roots.push(config.join("PostmanCanary"));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join("snap/postman/current/.config/Postman"));
+        roots.push(home.join(".var/app/com.getpostman.Postman/config/Postman"));
+    }
+    roots
+}
+
+// Electron has used both a single profile and one persistent partition per user.
+// Only inspect the IndexedDB paths for the confirmed desktop origin.
+fn locate(root: &Path, found: &mut BTreeSet<PathBuf>) -> Result<(), String> {
+    if !root.is_dir() {
+        return Ok(());
+    }
+    if root.file_name().is_some_and(|name| name == FILE_DB) {
+        found.insert(root.to_owned());
+        return Ok(());
+    }
+    for candidate in [root.join(FILE_DB), root.join("IndexedDB").join(FILE_DB)] {
+        if candidate.is_dir() {
+            found.insert(candidate);
+        }
+    }
+    let partitions = if root.file_name().is_some_and(|name| name == "Partitions") {
+        root.to_owned()
+    } else {
+        root.join("Partitions")
+    };
+    if partitions.is_dir() {
+        for entry in fs::read_dir(partitions).map_err(|_| "无法读取 Postman 分区目录")? {
+            let entry = entry.map_err(|_| "无法读取 Postman 分区目录")?;
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let db = entry.path().join("IndexedDB").join(FILE_DB);
+                if db.is_dir() {
+                    found.insert(db);
+                }
+                if found.len() > 32 {
+                    return Err("Postman 数据分区较多，请单独选择要导入的分区".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// An IndexedDB dump uses the store names. A common history-only export renames
+// these two stores to requests / responses. V1 collections also have requests.
+fn parse(data: &Value, include_body: bool) -> Result<HistoryBatch, String> {
+    let history_export = data["responses"].is_array()
+        && ![
+            "order",
+            "folders",
+            "item",
+            "info",
+            "collections",
+            "collection",
+        ]
+        .iter()
+        .any(|k| data.get(k).is_some());
+    let requests = data["history"]
+        .as_array()
+        .or_else(|| {
+            history_export
+                .then(|| data["requests"].as_array())
+                .flatten()
+        })
+        .ok_or("未识别 Postman 发送历史。集合 JSON 请通过「导入集合」打开。")?;
+    let responses: HashMap<_, _> = data
+        .get("history_responses")
+        .or_else(|| data.get("responses"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Some((identifier(&r["history"])?, r)))
+        .collect();
+    let workspaces: HashMap<_, _> = data["workspace"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| Some((identifier(&w["id"])?, w["name"].as_str()?)))
+        .collect();
+    if requests.len() > MAX_HISTORY {
+        return Err("单次最多导入 10,000 条 Postman 历史".into());
+    }
+    let mut batch = HistoryBatch::default();
+    batch.skipped = data["skipped"]
+        .as_u64()
+        .unwrap_or_default()
+        .min(MAX_HISTORY as u64) as usize;
+    for record in requests {
+        match parse_row(record, &responses, &workspaces, include_body) {
+            Some(row) => batch.rows.push(row),
+            None => batch.skipped += 1,
+        }
+    }
+    Ok(batch)
+}
+
+fn identifier(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.is_empty() && s.len() <= 512 => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Object(o) => o
+            .get("id")?
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 512)
+            .map(str::to_owned),
+        _ => None,
+    }
+}
+
+fn timestamp(value: &Value) -> Option<i64> {
+    if let Some(text) = value.as_str() {
+        if let Ok(t) = chrono::DateTime::parse_from_rfc3339(text) {
+            return Some(t.timestamp_millis());
+        }
+    }
+    let n = value.as_i64().or_else(|| value.as_str()?.parse().ok())?;
+    (n > 0).then(|| if n < 10_000_000_000 { n * 1000 } else { n })
+}
+
+fn pairs(value: &Value) -> Option<Vec<HistoryPair>> {
+    let Some(items) = value.as_array() else {
+        return Some(Vec::new());
+    };
+    if items.len() > 512 {
+        return None;
+    }
+    let mut result = Vec::new();
+    for item in items {
+        let Some(key) = item["key"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if item["type"] == "file" {
+            return None;
+        }
+        let value = match &item["value"] {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            Value::Null => String::new(),
+            _ => return None,
+        };
+        result.push(HistoryPair {
+            key: key.into(),
+            value,
+            enabled: item["disabled"] != true && item["enabled"] != false,
+        });
+    }
+    Some(result)
+}
+
+fn headers(request: &Value) -> Option<Vec<HistoryPair>> {
+    for key in ["headerData", "header", "headers"] {
+        if request[key].is_array() {
+            return pairs(&request[key]);
+        }
+    }
+    let mut values = Vec::new();
+    for line in request["headers"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if values.len() == 512 {
+            return None;
+        }
+        let (key, value) = line.split_once(':')?;
+        values.push(HistoryPair {
+            key: key.trim().into(),
+            value: value.trim().into(),
+            enabled: true,
+        });
+    }
+    Some(values)
+}
+
+fn parse_row(
+    record: &Value,
+    responses: &HashMap<String, &Value>,
+    workspaces: &HashMap<String, &str>,
+    include_body: bool,
+) -> Option<HistoryRow> {
+    let id = identifier(&record["id"])?;
+    let req = record
+        .get("request")
+        .filter(|v| v.is_object())
+        .unwrap_or(record);
+    let url = req["url"]
+        .as_str()
+        .or_else(|| req["url"]["raw"].as_str())?
+        .trim();
+    let method = req["method"].as_str()?.trim();
+    if url.is_empty()
+        || url.len() > 8192
+        || url.chars().any(char::is_control)
+        || url
+            .split(['?', '#'])
+            .next()?
+            .split_once("://")
+            .is_some_and(|(scheme, _)| {
+                !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+            })
+        || method.len() > 32
+        || reqwest::Method::from_bytes(method.as_bytes()).is_err()
+    {
+        return None;
+    }
+    let sent_at = timestamp(&record["createdAt"]).or_else(|| timestamp(&record["timestamp"]))?;
+    let group = identifier(&record["workspace"]).unwrap_or_else(|| "local".into());
+    let group_name = workspaces
+        .get(&group)
+        .copied()
+        .or_else(|| record["workspace"]["name"].as_str())
+        .unwrap_or(if group == "local" {
+            "Postman 本地工作区"
+        } else {
+            &group
+        })
+        .to_owned();
+    let response = responses.get(&id).copied().unwrap_or(&record["response"]);
+    let status = [
+        &response["responseCode"],
+        &response["code"],
+        &record["responseCode"],
+    ]
+    .into_iter()
+    .find_map(|value| {
+        let code = value.get("code").unwrap_or(value);
+        let code = code.as_u64().or_else(|| code.as_str()?.parse().ok())?;
+        (100..=599).contains(&code).then_some(code as u16)
+    });
+    let elapsed_ms = [
+        &response["responseTime"],
+        &response["time"],
+        &record["responseTime"],
+    ]
+    .into_iter()
+    .find_map(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
+    // The shared importer merges these with the wire URL without duplicating
+    // enabled params; retain disabled entries so the editor can still show them.
+    let params = pairs(req.get("queryParams").unwrap_or(&req["url"]["query"]))?;
+    let mut row = HistoryRow {
+        id,
+        group,
+        group_name,
+        method: method.to_ascii_uppercase(),
+        url: url.into(),
+        name: record["name"]
+            .as_str()
+            .or_else(|| req["name"].as_str())
+            .unwrap_or_default()
+            .into(),
+        sent_at,
+        status,
+        elapsed_ms,
+        headers: headers(req)?,
+        params,
+        body_mode: "none".into(),
+        ..Default::default()
+    };
+    if include_body {
+        fill_body(req, &mut row)?;
+    }
+    Some(row)
+}
+
+fn fill_body(request: &Value, row: &mut HistoryRow) -> Option<()> {
+    let spec = &request["body"];
+    let data = &request["data"];
+    let mode = request["dataMode"]
+        .as_str()
+        .or_else(|| spec["mode"].as_str())
+        .unwrap_or("");
+    match mode {
+        "params" | "formdata" | "urlencoded" => {
+            let form = if data.is_array() { data } else { &spec[mode] };
+            row.fields = pairs(form)?;
+            if !row.fields.is_empty() {
+                row.body_mode = if mode == "urlencoded" {
+                    "urlencoded"
+                } else {
+                    "multipart"
+                }
+                .into();
+            }
+        }
+        "none" => {}
+        "" | "raw" => {
+            let raw = request["rawModeData"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| spec["raw"].as_str())
+                .or_else(|| data.as_str());
+            if let Some(raw) = raw.filter(|s| !s.is_empty() || mode == "raw") {
+                if raw.len() > 2 * 1024 * 1024 {
+                    return None;
+                }
+                let media = request["rawModeDataType"]
+                    .as_str()
+                    .or_else(|| spec["options"]["raw"]["language"].as_str())
+                    .or_else(|| {
+                        row.headers
+                            .iter()
+                            .find(|p| p.enabled && p.key.eq_ignore_ascii_case("content-type"))
+                            .map(|p| p.value.as_str())
+                    })
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                row.body_mode = if media.contains("json") {
+                    "json"
+                } else if media.contains("html") {
+                    "html"
+                } else if media.contains("xml") {
+                    "xml"
+                } else {
+                    "text"
+                }
+                .into();
+                row.body = raw.into();
+            }
+        }
+        _ => return None, // The recorded file/unsupported encoding cannot be reconstructed.
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sent() -> Value {
+        json!({
+            "id":"send-1", "workspace":"work-1", "name":"Create", "method":"post",
+            "url":"https://example.test/items?q=%2F&q=2", "queryParams":[{"key":"q","value":"/"}],
+            "createdAt":"2024-01-01T00:00:00.000Z",
+            "headerData":[{"key":"Content-Type","value":"application/json"},{"key":"X-Off","value":"1","enabled":false}],
+            "dataMode":"raw","data":"{\"example\":true}"
+        })
+    }
+
+    #[test]
+    fn reads_named_stores_and_correlates_response_metadata() {
+        let mut other = sent();
+        other["id"] = json!("send-2");
+        let source = json!({
+            "history":[sent(), other],
+            "history_responses":[{"history":"send-1","responseCode":{"code":201},"time":17,"text":"not imported"}],
+            "workspace":[{"id":"work-1","name":"Demo"}],
+            "collection_requests":[{"name":"saved but never sent"}]
+        });
+        let batch = parse(&source, true).unwrap();
+        assert_eq!(batch.rows.len(), 2);
+        let row = &batch.rows[0];
+        assert_eq!(row.group, "work-1");
+        assert_eq!(row.group_name, "Demo");
+        assert_eq!(row.sent_at, 1704067200000);
+        assert_eq!(row.body_mode, "json");
+        assert_eq!(row.body, r#"{"example":true}"#);
+        assert_eq!(row.method, "POST");
+        assert_eq!(row.headers.len(), 2);
+        assert!(!row.headers[1].enabled);
+        assert_eq!(row.params[0].key, "q");
+        assert!(row.url.ends_with("?q=%2F&q=2"));
+        assert_eq!(row.status, Some(201));
+        assert_eq!(row.elapsed_ms, Some(17));
+        assert_eq!(batch.rows[1].status, None);
+        assert_eq!(batch.rows[1].elapsed_ms, None);
+        assert_ne!(row.id, batch.rows[1].id);
+    }
+
+    #[test]
+    fn reads_history_export_and_skips_unsent_or_non_http_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.json");
+        let good = json!({
+            "id":"h1", "method":"PATCH", "url":{"raw":"https://example.test"},
+            "queryParams":[{"key":"id","value":"1"}], "timestamp":1704067200,
+            "dataMode":"urlencoded", "data":[{"key":"a","value":"b","enabled":true}]
+        });
+        let source = json!({
+            "requests":[good, {"id":"no-date","method":"GET","url":"https://example.test"},
+                        {"id":"ws","method":"GET","url":"wss://example.test","timestamp":1704067200}],
+            "responses":[]
+        });
+        fs::write(&file, serde_json::to_vec(&source).unwrap()).unwrap();
+        let batch = read(Some(&file), true).unwrap();
+        assert_eq!((batch.rows.len(), batch.skipped), (1, 2));
+        let row = &batch.rows[0];
+        assert_eq!(row.sent_at, 1704067200000);
+        assert_eq!(row.fields[0].value, "b");
+        assert_eq!(row.params[0].value, "1");
+        let batch = read(Some(&file), false).unwrap();
+        assert_eq!(batch.rows[0].body_mode, "none");
+        assert!(batch.rows[0].body.is_empty() && batch.rows[0].fields.is_empty());
+    }
+
+    #[test]
+    fn collections_are_not_history_and_binary_files_are_not_replayed() {
+        assert!(parse(&json!({"info":{"name":"Collection"},"item":[]}), false).is_err());
+        assert!(parse(
+            &json!({"order":[],"requests":[sent()],"responses":[]}),
+            false
+        )
+        .is_err());
+        assert!(parse(&json!({"requests":[sent()]}), false).is_err());
+        let mut file_upload = sent();
+        file_upload["dataMode"] = json!("params");
+        file_upload["data"] = json!([{"key":"upload","type":"file","value":"example.dat"}]);
+        let source = json!({"history":[file_upload]});
+        assert_eq!(parse(&source, true).unwrap().skipped, 1);
+        assert_eq!(parse(&source, false).unwrap().rows.len(), 1);
+    }
+
+    #[test]
+    fn discovers_main_and_partition_databases_only() {
+        let profile = tempfile::tempdir().unwrap();
+        let main = profile.path().join("IndexedDB").join(FILE_DB);
+        let partition = profile
+            .path()
+            .join("Partitions/abc/IndexedDB")
+            .join(FILE_DB);
+        let unrelated = profile.path().join("Cache").join(FILE_DB);
+        for path in [&main, &partition, &unrelated] {
+            fs::create_dir_all(path).unwrap();
+        }
+        let mut found = BTreeSet::new();
+        locate(profile.path(), &mut found).unwrap();
+        locate(&partition, &mut found).unwrap();
+        assert_eq!(found, [main, partition].into_iter().collect());
+    }
+}

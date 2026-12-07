@@ -727,7 +727,7 @@ pub struct Client {
 	shared:           Arc<Shared>,
 	stderr:           Arc<Mutex<Vec<u8>>>,
 	/// The spawned server; its process group is torn down on close.
-	child:            Option<Child>,
+	child:            Mutex<Option<Child>>,
 	reader:           Option<JoinHandle<()>>,
 	next_id:          AtomicU64,
 	ready:            ReadyEvent,
@@ -756,9 +756,18 @@ impl Client {
 	/// On Unix the server leads its own process group, so teardown
 	/// ([`Client::close`] or drop) also reaches the processes it spawned.
 	pub fn spawn(
-		mut process: Process,
+		process: Process,
 		options: ClientOptions,
 	) -> Result<(Self, Receiver<Event>), Error> {
+		Self::spawn_with_guard(process, options, |_| ()).map(|(client, events, ())| (client, events))
+	}
+
+	/// Attach the host's process guard immediately after spawning, before the RPC handshake.
+	pub fn spawn_with_guard<G>(
+		mut process: Process,
+		options: ClientOptions,
+		attach: impl FnOnce(u32) -> G,
+	) -> Result<(Self, Receiver<Event>, G), Error> {
 		#[cfg(unix)]
 		std::os::unix::process::CommandExt::process_group(&mut process, 0);
 		let mut child = process
@@ -766,6 +775,7 @@ impl Client {
 			.stdout(Stdio::piped())
 			.stderr(Stdio::piped())
 			.spawn()?;
+		let guard = attach(child.id());
 		let stderr = Arc::new(Mutex::new(Vec::new()));
 		let tail = stderr.clone();
 		let mut pipe = child.stderr.take().expect("piped stderr");
@@ -786,7 +796,7 @@ impl Client {
 		match Self::connect(stdout, stdin, options, Some(child)) {
 			Ok((mut client, events)) => {
 				client.stderr = stderr;
-				Ok((client, events))
+				Ok((client, events, guard))
 			},
 			Err(error) => {
 				// Teardown has already stopped the child. Do not block on a descendant
@@ -864,7 +874,7 @@ impl Client {
 				max_reassembled_frame_bytes: None,
 			},
 			shared,
-			child,
+			child: Mutex::new(child),
 			reader: Some(reader),
 			next_id: AtomicU64::new(1),
 			protocol_version: AtomicU32::new(1),
@@ -916,7 +926,19 @@ impl Client {
 	/// Process id of the spawned server (on Unix also its process group id);
 	/// `None` for [`Client::from_io`] or once closed.
 	pub fn pid(&self) -> Option<u32> {
-		self.child.as_ref().map(Child::id)
+		self.child.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(Child::id)
+	}
+
+	/// Stop the owned process using the host's process tree. Keep the handle for
+	/// a retry if the host cannot confirm termination.
+	pub fn close_process_with(&self, stop: impl FnOnce(&mut Child) -> io::Result<()>) -> io::Result<()> {
+		let mut owned = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+		if let Some(child) = owned.as_mut() {
+			stop(child)?;
+			owned.take();
+		}
+		self.disconnect();
+		Ok(())
 	}
 
 	/// Bounded server diagnostics, also available after a disconnect.
@@ -1141,7 +1163,7 @@ impl Client {
 
 	fn shutdown(&mut self) -> Result<(), Error> {
 		self.shared.close(Closure::Closed);
-		let Some(mut child) = self.child.take() else {
+		let Some(mut child) = self.child.get_mut().unwrap_or_else(PoisonError::into_inner).take() else {
 			// `from_io`: the reader exits once the peer closes its output.
 			return Ok(());
 		};

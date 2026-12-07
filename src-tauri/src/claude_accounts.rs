@@ -1157,26 +1157,18 @@ pub fn login_account(
         cmd.creation_flags(0x0000_0010); // interactive login explicitly requested
     }
     // Never return raw CLI output containing auth URLs/codes or token material.
-    let mut child = cmd
-        .spawn()
-        .map_err(|_| "无法启动 Claude 登录，请检查 CLI 路径。")?;
     let deadline = Instant::now() + Duration::from_secs(300);
-    loop {
+    let status = crate::app_exit::run_login(&mut cmd, format!("Claude 登录 · {}", profile.name), || {
         if CANCEL_LOGIN.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("已取消 Claude 登录，账号目录已保留，可稍后重试。".into());
+            Some("已取消 Claude 登录，账号目录已保留，可稍后重试。")
+        } else if Instant::now() >= deadline {
+            Some("Claude 登录等待超过 5 分钟，请重新登录。")
+        } else {
+            None
         }
-        match child.try_wait().map_err(|_| "无法读取 Claude 登录状态。")? {
-            Some(status) if status.success() => break,
-            Some(_) => return Err("Claude 登录未完成。请重新登录，并在浏览器中完成授权。".into()),
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Claude 登录等待超过 5 分钟，请重新登录。".into());
-            }
-            None => std::thread::sleep(Duration::from_millis(200)),
-        }
+    })?;
+    if !status.success() {
+        return Err("Claude 登录未完成。请重新登录，并在浏览器中完成授权。".into());
     }
     verify_in(&store, &mut index, &mut profile, settings, &base)?;
     list_in(&store)

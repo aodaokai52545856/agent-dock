@@ -3,6 +3,8 @@ import {
   accountSessionGroups,
   compareSessionRecency,
   groupBodyHidden,
+  isNamedAccountGroup,
+  parseRemovedAccountGroups,
   parseCollapsedGroups,
   serializeCollapsedGroups,
   sessionLiveFilterLabel,
@@ -29,6 +31,16 @@ test('toggle remembers collapsed groups', () => {
   const twice = toggleCollapsedGroup(once, 'grokbuild')
   assert.equal(twice.has('grokbuild'), false)
   assert.equal(serializeCollapsedGroups(once), '["grokbuild"]')
+})
+
+test('removed accounts survive reload independently of project, tool and search', () => {
+  const first = { id: 'antigravity:one', label: 'Antigravity · One', projectId: 'project-a' }
+  const second = { id: 'claude:one', label: 'Claude · One', projectId: 'project-b' }
+  assert.deepEqual(parseRemovedAccountGroups(JSON.stringify([first, second, first, null, { ...first, id: 'dsh' }])), [first, second])
+  assert.deepEqual(parseRemovedAccountGroups('malformed'), [])
+  assert.ok(isNamedAccountGroup('omp:profile:work'))
+  assert.ok(!isNamedAccountGroup('antigravity:unknown'))
+  assert.ok(!isNamedAccountGroup('antigravity:'))
 })
 
 test('search keeps collapsed groups visible', () => {

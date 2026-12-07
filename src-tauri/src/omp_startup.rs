@@ -1,5 +1,6 @@
 //! OMP currently requires a selected model even before its RPC login API starts.
 use omp_rpc::{Client, ClientOptions, Event};
+use crate::process_tree::ProcessTree;
 use std::{process::Command, sync::mpsc::Receiver};
 
 pub const SETUP_MODEL: &str = "openai/gpt-4.1";
@@ -19,14 +20,15 @@ fn missing_model(error: &omp_rpc::Error) -> bool {
 pub fn connect(
     mut command: impl FnMut(bool) -> Result<Command, String>,
     options: ClientOptions,
-) -> Result<(Client, Receiver<Event>, bool), String> {
-    match Client::spawn(command(false)?, options.clone()) {
-        Ok((client, events)) => Ok((client, events, false)),
+) -> Result<(Client, Receiver<Event>, ProcessTree, bool), String> {
+    let attach = |pid| ProcessTree::attach(Some(pid));
+    match Client::spawn_with_guard(command(false)?, options.clone(), attach) {
+        Ok((client, events, tree)) => Ok((client, events, tree, false)),
         Err(error) if missing_model(&error) => {
             let mut cmd = command(true)?;
             cmd.args(["--model", SETUP_MODEL]);
-            Client::spawn(cmd, options)
-                .map(|(client, events)| (client, events, true))
+            Client::spawn_with_guard(cmd, options, attach)
+                .map(|(client, events, tree)| (client, events, tree, true))
                 .map_err(|error| format!("OMP 首次配置启动失败：{error}"))
         }
         Err(error) => Err(format!("OMP 启动失败：{error}")),

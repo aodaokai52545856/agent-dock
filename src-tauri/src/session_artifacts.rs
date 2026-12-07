@@ -915,6 +915,13 @@ fn lexical(path: PathBuf) -> PathBuf {
     }
     clean
 }
+
+fn is_pytest_dir(lower_name: &str) -> bool {
+    lower_name == ".pytest"
+        || lower_name.starts_with(".pytest-")
+        || lower_name.starts_with(".pytest_")
+}
+
 fn collect_references(
     archive: &mut Archive,
     project: &Project,
@@ -950,6 +957,7 @@ fn collect_references(
             };
             let name = entry.file_name().to_string_lossy().to_lowercase();
             if kind.is_dir()
+                && !is_pytest_dir(&name)
                 && !matches!(
                     name.as_str(),
                     ".git"
@@ -1019,6 +1027,10 @@ fn collect_reference(
         }
     };
     let key = normalize_path(&path.to_string_lossy());
+    // Explicit links and archived HTML deliveries can bypass the directory walk.
+    if key.rsplit('/').skip(1).any(is_pytest_dir) {
+        return;
+    }
     let allowed = path.is_file()
         && (is_html_document(&path)
             || path
@@ -1107,7 +1119,7 @@ mod tests {
             fs::write(workspace.join(file), file).unwrap();
         }
         fs::write(session.join("walkthrough.md"), "walkthrough").unwrap();
-        for folder in ["reference", "output"] {
+        for folder in ["reference", "output", ".pytest-tmp-round2"] {
             fs::create_dir(workspace.join(folder)).unwrap();
             fs::write(workspace.join(folder).join("plan.html"), "<h1>Plan</h1>").unwrap();
         }
@@ -1127,6 +1139,7 @@ mod tests {
                 user(0, "read input.md"),
                 json!({"step_index":1, "type":"PLANNER_RESPONSE", "status":"DONE",
                     "tool_calls":[{"name":"write_file", "args":{"Path":"output/plan.html"}},
+                                  {"name":"write_file", "args":{"Path":".pytest-tmp-round2/plan.html"}},
                                   {"name":"read_file", "args":{"Path":"reference/plan.html"}}]}),
                 reply(2, "old reply"),
                 user(3, "next"),
@@ -1145,7 +1158,7 @@ mod tests {
         writeln!(
             writer,
             "{}",
-            reply(2, "See `result.md` and `walkthrough.md`. Used [template](reference/plan.html) to create [plan](output/plan.html).")
+            reply(2, "See `result.md` and `walkthrough.md`. Used [template](reference/plan.html) to create [plan](output/plan.html) and [test copy](.pytest-tmp-round2/plan.html).")
         )
         .unwrap();
         let docs = list(Some(&log));
@@ -1273,6 +1286,49 @@ mod tests {
             .any(|d| d.title == "design plan" && d.exists == Some(true)));
         assert!(files.iter().all(|d| d.exists == Some(true)));
         assert_eq!(decode_path("docs/%文.md"), "docs/%文.md");
+    }
+
+    #[test]
+    fn result_documents_skip_pytest_copies_and_keep_tool_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let p = project(root.path());
+        let visible = [
+            ".agent/llm_instructions.md",
+            ".claude/llm_instructions.md",
+            ".codex/llm_instructions.md",
+            ".gemini/antigravity/llm_instructions.md",
+            ".grok/llm_instructions.md",
+            ".openai/llm_instructions.md",
+            "docs/.pytest-notes.md",
+        ];
+        let temporary = [
+            ".pytest/llm_instructions.md",
+            ".pytest-tmp-round2-fixed/test_case/llm_instructions.md",
+            ".agent/tests/.PYTEST_cache/direct.md",
+        ];
+        for name in visible.iter().chain(&temporary) {
+            let path = root.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "# Instructions").unwrap();
+        }
+        let cache = root.path().join("archive");
+        let log = root.path().join("history.jsonl");
+        write_log(
+            &log,
+            &[
+                prompt("one", "Show the instructions"),
+                answer("`llm_instructions.md` `.claude/llm_instructions.md` `docs/.pytest-notes.md` [cache](.agent/tests/.PYTEST_cache/direct.md)"),
+            ],
+        );
+        let list = |log| list_in(&cache, &p, ToolId::Claude, "s", log).unwrap();
+        let docs = list(Some(&log));
+        let mut files: Vec<_> = docs
+            .iter()
+            .filter_map(|doc| doc.rel_path.as_deref())
+            .collect();
+        files.sort_unstable();
+        assert_eq!(files, visible);
+        assert_eq!(docs, list(None));
     }
 
     #[test]

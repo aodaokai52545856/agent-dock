@@ -1,11 +1,43 @@
 import { TOOLS, toolLabel, type ToolId, type SessionRow } from './types.ts'
 
 export const SESSION_GROUP_COLLAPSE_KEY = 'ad-session-group-collapsed'
+export const REMOVED_ACCOUNT_GROUPS_KEY = 'ad-removed-account-groups'
 
 const TOOL_IDS = new Set(TOOLS.map((tool) => tool.id))
 const ACCOUNT_GROUP_TOOLS = ['claude', 'omp', 'antigravity'] as const
 
-export type SessionGroupId = ToolId | `${(typeof ACCOUNT_GROUP_TOOLS)[number]}:${string}`
+type AccountGroupId = `${(typeof ACCOUNT_GROUP_TOOLS)[number]}:${string}`
+export type SessionGroupId = ToolId | AccountGroupId
+
+export interface RemovedAccountGroup {
+  id: AccountGroupId
+  label: string
+  projectId: string
+}
+
+export function isNamedAccountGroup(id: string): id is AccountGroupId {
+  return ACCOUNT_GROUP_TOOLS.some(tool => {
+    const prefix = tool + ':'
+    return id.startsWith(prefix) && id.length > prefix.length && id !== prefix + 'unknown'
+  })
+}
+
+export function parseRemovedAccountGroups(raw: string | null): RemovedAccountGroup[] {
+  try {
+    const entries: unknown = JSON.parse(raw || '[]')
+    if (!Array.isArray(entries)) return []
+    const result = new Map<AccountGroupId, RemovedAccountGroup>()
+    for (const entry of entries) {
+      if (entry && typeof entry.id === 'string' && isNamedAccountGroup(entry.id) &&
+          typeof entry.label === 'string' && typeof entry.projectId === 'string') {
+        result.set(entry.id, { id: entry.id, label: entry.label, projectId: entry.projectId })
+      }
+    }
+    return [...result.values()]
+  } catch {
+    return []
+  }
+}
 
 export function compareSessionRecency(a: SessionRow, b: SessionRow) {
   return b.updatedAt - a.updatedAt || a.toolId.localeCompare(b.toolId) || a.id.localeCompare(b.id)

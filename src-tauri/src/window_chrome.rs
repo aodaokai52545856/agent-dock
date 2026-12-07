@@ -29,12 +29,8 @@ pub fn attach(win: &WebviewWindow, on_close: impl Fn() -> bool + Send + Sync + '
         }
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             if !on_close() {
-                // A close click backgrounds active installers without destroying the app.
                 api.prevent_close();
-                let _ = handle.minimize();
             }
-        } else if matches!(event, tauri::WindowEvent::Destroyed) {
-            let _ = on_close();
         }
     });
 

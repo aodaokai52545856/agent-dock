@@ -1,7 +1,9 @@
 //! Local API client. No workers, clients, database or cache are created until first use.
 pub mod copy;
 pub mod grpc;
+pub mod history;
 pub mod oauth;
+pub mod projects;
 pub mod storage;
 pub mod streams;
 
@@ -47,6 +49,8 @@ fn default_timeout() -> u64 {
 #[serde(rename_all = "camelCase")]
 pub struct RequestSpec {
     pub id: String,
+    #[serde(skip)]
+    project_id: String,
     pub method: String,
     pub url: String,
     #[serde(default)]
@@ -110,7 +114,25 @@ pub struct Hub {
     inner: Mutex<Inner>,
     bytes: AtomicU64,
     cache: Mutex<Option<CacheDirectory>>,
-    cookies: Arc<BoundedCookies>,
+    cookies: ProjectCookies,
+}
+// Keep recent projects' in-memory sessions across ordinary client-cache releases.
+#[derive(Default)]
+struct ProjectCookies(Mutex<VecDeque<(String, Arc<BoundedCookies>)>>);
+impl ProjectCookies {
+    fn jar(&self, project_id: &str) -> Arc<BoundedCookies> {
+        let mut projects = self.0.lock().unwrap();
+        let cached = projects
+            .iter()
+            .position(|(id, _)| id == project_id)
+            .and_then(|index| projects.remove(index));
+        let (id, jar) = cached.unwrap_or_else(|| (project_id.to_owned(), Arc::default()));
+        projects.push_back((id, jar.clone()));
+        if projects.len() > 8 {
+            projects.pop_front();
+        }
+        jar
+    }
 }
 #[derive(Default)]
 struct BoundedCookies(Mutex<cookie_store::CookieStore>);
@@ -162,7 +184,7 @@ fn hub() -> &'static Arc<Hub> {
             }),
             bytes: AtomicU64::new(0),
             cache: Mutex::new(None),
-            cookies: Arc::new(BoundedCookies::default()),
+            cookies: ProjectCookies::default(),
         })
     })
 }
@@ -279,7 +301,12 @@ fn forget(inner: &mut Inner, id: &str, hub: &Hub) {
 }
 
 #[tauri::command]
-pub async fn posttool_request(app: AppHandle, spec: RequestSpec) -> Result<ResponseMeta, String> {
+pub async fn posttool_request(
+    app: AppHandle,
+    project_id: Option<String>,
+    mut spec: RequestSpec,
+) -> Result<ResponseMeta, String> {
+    spec.project_id = projects::scope_id(project_id.as_deref())?;
     validate_id(&spec.id)?;
     if spec.body.len() > 2 * 1024 * 1024 || spec.headers.len() > 512 || spec.fields.len() > 512 {
         return Err("请求超过编辑上限，请使用文件正文".into());
@@ -373,7 +400,8 @@ async fn execute(
         return Err("只支持 HTTP/HTTPS，请填写完整 URL".into());
     }
     let key = format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}",
+        spec.project_id,
         spec.proxy,
         spec.insecure,
         spec.follow_redirects,
@@ -381,6 +409,7 @@ async fn execute(
         spec.ca_path,
         spec.identity_path
     );
+    let cookies = spec.cookies.then(|| h.cookies.jar(&spec.project_id));
     let cached = {
         h.inner
             .lock()
@@ -404,8 +433,8 @@ async fn execute(
             } else {
                 reqwest::redirect::Policy::none()
             });
-        if spec.cookies {
-            builder = builder.cookie_provider(h.cookies.clone());
+        if let Some(jar) = cookies {
+            builder = builder.cookie_provider(jar);
         }
         if spec.proxy == "direct" {
             builder = builder.no_proxy();

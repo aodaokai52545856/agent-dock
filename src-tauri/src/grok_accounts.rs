@@ -337,6 +337,10 @@ fn run_grok(exe: &Path, args: &[&str], proxy: &[(String, String)], visible: bool
         cmd.env(key, value);
     }
     apply_window(&mut cmd, visible);
+    if visible {
+        let status = crate::app_exit::run_login(&mut cmd, "Grok 登录".into(), || None)?;
+        return if status.success() { Ok(String::new()) } else { Err(format!("Grok 登录未完成（{status}）")) };
+    }
     let output = cmd
         .output()
         .map_err(|err| format!("无法启动 {}：{err}", exe.display()))?;

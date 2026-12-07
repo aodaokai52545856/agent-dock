@@ -1,6 +1,5 @@
 //! Native OMP process registry. IPC callers never own process lifetime.
 use crate::{
-    platform,
     pty::{LivePtyInfo, PtyOpened},
     state::{self, AppState},
     tools::{self, omp},
@@ -53,6 +52,7 @@ pub struct Snapshot {
 }
 struct Session {
     client: Arc<Client>,
+    tree: crate::process_tree::ProcessTree,
     snapshot: Mutex<Snapshot>,
 }
 pub struct Hub {
@@ -102,6 +102,11 @@ impl Hub {
             .map(|s| s.snapshot.lock().unwrap().info.clone())
             .collect()
     }
+    pub fn owned_windows(&self) -> Vec<LivePtyInfo> {
+        // A disconnected RPC pipe can still have a live CLI process.
+        self.sessions.lock().unwrap().values()
+            .map(|s| s.snapshot.lock().unwrap().info.clone()).collect()
+    }
     pub fn snapshot(&self, id: &str) -> Result<Snapshot, String> {
         Ok(self.session(id)?.snapshot.lock().map_err(fail)?.clone())
     }
@@ -133,7 +138,8 @@ impl Hub {
                 return Ok(opened(live, true));
             }
         }
-        let (client, events, setup_required) = crate::omp_startup::connect(
+        let _opening = crate::app_exit::starting()?;
+        let (client, events, tree, setup_required) = crate::omp_startup::connect(
             |_| {
                 let mut cmd = omp::command(&state.settings, &profile)?;
                 cmd.current_dir(&project.path).args(["--mode", "rpc-ui"]);
@@ -177,6 +183,7 @@ impl Hub {
             }),
         };
         let session = Arc::new(Session {
+            tree,
             client: Arc::new(client),
             snapshot: Mutex::new(Snapshot {
                 runtime_id: id.clone(),
@@ -447,16 +454,10 @@ impl Hub {
             .sessions
             .lock()
             .map_err(fail)?
-            .remove(id);
+            .get(id).cloned();
         let Some(s) = s else { return Ok(()) };
-        s.client.disconnect();
-        #[cfg(windows)]
-        if let Some(pid) = s.client.pid() {
-            let mut c = std::process::Command::new("taskkill.exe");
-            c.args(["/PID", &pid.to_string(), "/T", "/F"]);
-            platform::apply_no_window(&mut c);
-            let _ = c.output();
-        }
+        s.client.close_process_with(|child| s.tree.terminate(child).map_err(std::io::Error::other)).map_err(fail)?;
+        self.sessions.lock().map_err(fail)?.remove(id);
         Ok(())
     }
     pub fn close_all(&self) {

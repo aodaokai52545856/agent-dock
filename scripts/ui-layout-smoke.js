@@ -157,7 +157,7 @@ async page => {
   assert(await page.evaluate(() => window.__uiSmoke.store.settings.claudePath) === 'C:\\Tools\\claude.exe', 'Settings were not saved')
 
   // Project validation is attached to the correct field; pasted paths work.
-  await page.getByRole('button', { name: '添加', exact: true }).click()
+  await page.getByRole('button', { name: '添加项目', exact: true }).click()
   const project = page.getByRole('dialog', { name: '添加项目', exact: true })
   await project.getByRole('button', { name: '保存项目' }).click()
   await project.getByText('请填写项目名称', { exact: true }).waitFor()

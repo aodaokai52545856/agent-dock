@@ -149,6 +149,51 @@ test("OpenAPI references resolve locally and reject missing/recursive references
   data.components.parameters.q = { $ref: "#/components/parameters/q" } as any;
   assert.throws(() => importData(JSON.stringify(data)), /循环/);
 });
+test("Apifox OpenAPI folders retain escaped names, hierarchy and sibling identity", () => {
+  const nested = String.raw`公共/详情\/附件/组\\一`;
+  const imported = importData(JSON.stringify({
+    openapi: "3.1.0",
+    info: { title: "Demo" },
+    paths: {
+      "/tag": { get: { operationId: "tag", tags: ["用户/读取", "其他标签"] } },
+      "/a": {
+        get: { operationId: "one", "x-apifox-folder": nested, tags: ["忽略的标签"] },
+        post: { operationId: "two", "x-apifox-folder": nested },
+      },
+      "/b": { get: { operationId: "other", "x-apifox-folder": String.raw`内部/详情\/附件/组\\一` } },
+      "/root": { get: { operationId: "root", "x-apifox-folder": "", tags: ["标签"] } },
+      "/bare": { get: { operationId: "bare" } },
+    },
+  }));
+  const entries = new Map(imported.documents.map(d => [d.id, d]));
+  const request = (name: string) => imported.requests.find(r => r.name === name)!;
+  function folderPath(name: string) {
+    const names: string[] = [];
+    let parent = entries.get(request(name).parent)!;
+    while (parent.kind === "folder") {
+      names.unshift(parent.name);
+      parent = entries.get(parent.parent)!;
+    }
+    assert.equal(parent.kind, "collection");
+    return names;
+  }
+  assert.deepEqual(folderPath("one"), ["公共", "详情/附件", "组\\一"]);
+  assert.deepEqual(folderPath("other"), ["内部", "详情/附件", "组\\一"]);
+  assert.deepEqual(folderPath("tag"), ["用户", "读取"]);
+  assert.deepEqual(folderPath("root"), []);
+  assert.deepEqual(folderPath("bare"), []);
+  assert.equal(request("one").parent, request("two").parent);
+  assert.notEqual(request("one").parent, request("other").parent);
+  assert.equal(imported.documents.filter(d => d.kind === "folder").length, 8);
+});
+test("ordinary OpenAPI tags keep their existing collection placement", () => {
+  const imported = importData(JSON.stringify({
+    swagger: "2.0",
+    paths: { "/tagged": { get: { tags: ["classification"] } } },
+  }));
+  assert.equal(imported.documents.length, 1);
+  assert.equal(imported.requests[0]!.parent, imported.documents[0]!.id);
+});
 test("CSV handles quoted newlines, commas, empty cells and JSON data", () => {
   assert.deepEqual(iterationData('a,b\r\n"x,y","two\nlines"\r\n1,\r\n'), [
     { a: "x,y", b: "two\nlines" },

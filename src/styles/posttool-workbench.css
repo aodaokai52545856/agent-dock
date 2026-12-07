@@ -189,6 +189,30 @@ html[data-theme="light"] .pt-context-menu {
 .pt-brand strong {
   font: 600 16px/1.2 var(--ad-sans);
 }
+.pt-project-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 12px 6px;
+}
+.pt-project-row label {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  color: var(--pt-muted);
+}
+.pt-project-row select {
+  flex: 1;
+}
+.pt-breadcrumb {
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+.pt-breadcrumb > * {
+  flex-shrink: 0;
+}
 .pt-brand > div > span {
   font-size: 11px;
   color: var(--pt-faint);
@@ -545,6 +569,13 @@ html[data-theme="light"] .pt-context-menu {
 .pt-side-footer button {
   font-size: 12px;
 }
+.pt-history-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+}
+.pt-history-actions .pt-clear { margin: 0; }
 .pt-side-footer > span {
   display: flex;
   align-items: center;

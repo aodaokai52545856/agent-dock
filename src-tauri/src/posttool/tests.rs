@@ -58,7 +58,7 @@ pub(super) fn isolated_hub() -> Arc<Hub> {
         }),
         bytes: AtomicU64::new(0),
         cache: Mutex::new(None),
-        cookies: Arc::new(BoundedCookies::default()),
+        cookies: ProjectCookies::default(),
     })
 }
 pub(super) fn spec(url: String) -> RequestSpec {
@@ -71,21 +71,62 @@ fn cookies_are_bounded_and_survive_client_cache_release() {
     let h = isolated_hub();
     let url = reqwest::Url::parse("https://example.test/path").unwrap();
     let cookie = HeaderValue::from_static("session=sample; Path=/; HttpOnly");
-    h.cookies.set_cookies(&mut std::iter::once(&cookie), &url);
+    let jar = h.cookies.jar("project-a");
+    jar.set_cookies(&mut std::iter::once(&cookie), &url);
     h.inner.lock().unwrap().clients.clear();
     assert_eq!(
-        h.cookies.cookies(&url).unwrap().to_str().unwrap(),
+        h.cookies
+            .jar("project-a")
+            .cookies(&url)
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "session=sample"
     );
-    assert!(h
-        .cookies
+    assert!(h.cookies.jar("project-b").cookies(&url).is_none());
+    assert!(jar
         .cookies(&reqwest::Url::parse("https://another.test/").unwrap())
         .is_none());
     for index in 0..1000 {
         let header = HeaderValue::from_str(&format!("cookie{index}=value; Path=/")).unwrap();
-        h.cookies.set_cookies(&mut std::iter::once(&header), &url);
+        jar.set_cookies(&mut std::iter::once(&header), &url);
     }
-    assert!(h.cookies.0.lock().unwrap().iter_any().count() <= 512);
+    assert!(jar.0.lock().unwrap().iter_any().count() <= 512);
+}
+
+#[tokio::test]
+async fn requests_on_the_same_host_use_their_own_project_cookie_jar() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let h = isolated_hub();
+    let dir = tempfile::tempdir().unwrap();
+    for (project, expected_cookie) in [("a", None), ("b", None), ("a", Some("session=a"))] {
+        let mut request = spec(url.clone());
+        request.project_id = project.into();
+        let path = dir.path().join(&request.id);
+        let meta = Arc::new(Mutex::new(ResponseMeta::default()));
+        let server = async {
+            use tokio::io::AsyncBufReadExt;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut headers = tokio::io::BufReader::new(&mut socket).lines();
+            let mut cookie = None;
+            while let Some(line) = headers.next_line().await.unwrap() {
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("cookie") {
+                        cookie = Some(value.trim().to_owned());
+                    }
+                }
+            }
+            assert_eq!(cookie.as_deref(), expected_cookie);
+            let response = format!("HTTP/1.1 200 OK\r\nSet-Cookie: session={project}; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            socket.write_all(response.as_bytes()).await.unwrap();
+        };
+        let (sent, ()) = tokio::join!(execute(&request, &path, &meta, &h), server);
+        sent.unwrap();
+    }
 }
 
 #[tokio::test]

@@ -5,6 +5,7 @@ import * as api from "../lib/posttool/api";
 import PostToolPairs from "./PostToolPairs.vue";
 import { open } from "@tauri-apps/plugin-dialog";
 const props = defineProps<{ active: boolean }>();
+const emit = defineEmits<{ running: [value: boolean] }>();
 const kind = ref("websocket"),
   url = ref(""),
   headers = ref<Pair[]>([]),
@@ -88,6 +89,7 @@ async function reflect() {
 }
 const connected = computed(() => state.value === "connected"),
   running = computed(() => ["connecting", "connected"].includes(state.value));
+watch(running, (value) => emit("running", value));
 const filtered = computed(() =>
   messages.value.filter(
     (m) =>

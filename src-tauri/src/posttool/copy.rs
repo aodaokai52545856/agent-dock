@@ -423,13 +423,14 @@ fn create_collection_bundle(
 #[tauri::command]
 pub async fn posttool_copy_collection(
     app: AppHandle,
+    project_id: Option<String>,
     id: String,
     open_items: Vec<CopyItem>,
     context: Value,
 ) -> Result<CopyResult, String> {
     let base = application_directory(&std::env::current_exe().map_err(err)?)?;
-    let store = root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let store = projects::project_dir(&app, project_id.as_deref())?;
         let mut result = create_collection_bundle(&base, &store, &id, open_items, context, hub())?;
         result.clipboard_error = crate::clipboard::write_text(&result.clipboard_text).err();
         Ok(result)

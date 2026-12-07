@@ -40,6 +40,7 @@ import { importData, exportCollection } from "../lib/posttool/transfer";
 import { runScripts, type ScriptResult } from "../lib/posttool/scripts";
 import { iterationData } from "../lib/posttool/runner";
 import {
+  folderTrail,
   SIDEBAR_DEFAULT,
   SIDEBAR_MIN,
   SIDEBAR_STORAGE_KEY,
@@ -49,7 +50,12 @@ import {
 import "../styles/posttool.css";
 import "../styles/posttool-workbench.css";
 
-const props = defineProps<{ active: boolean }>();
+const props = defineProps<{ active: boolean; projectId: string; projects: api.PostToolProject[] }>();
+const emit = defineEmits<{ selectProject: [project: api.PostToolProject] }>();
+const store = api.projectStore(props.projectId);
+const switchingProject = ref(false);
+const savingRequest = ref(false);
+const streamRunning = ref(false);
 const workbench = ref<HTMLElement>();
 const workbenchWidth = ref(window.innerWidth);
 const preferredSidebarWidth = ref(
@@ -160,6 +166,8 @@ const PostToolStream = defineAsyncComponent(
   () => import("./PostToolStream.vue"),
 );
 const PostToolOAuth = defineAsyncComponent(() => import("./PostToolOAuth.vue"));
+const PostToolHistoryImport = defineAsyncComponent(() => import("./PostToolHistoryImport.vue"));
+const historyImportOpen = ref(false);
 const PostToolCollection = defineAsyncComponent(
   () => import("./PostToolCollection.vue"),
 );
@@ -169,7 +177,12 @@ const clientMode = ref("http"),
 watch(clientMode, (mode) => {
   if (mode === "stream") streamOpened.value = true;
 });
-const tabs = ref<Tab[]>([newTab()]),
+function blankTab(parent = "") {
+  const request = freshRequest();
+  request.parent = parent;
+  return newTab(request, JSON.stringify(request));
+}
+const tabs = ref<Tab[]>([blankTab()]),
   selected = ref(tabs.value[0]!.key);
 const current = computed(
   () => tabs.value.find((t) => t.key === selected.value) ?? tabs.value[0]!,
@@ -334,6 +347,10 @@ let alive = true,
   pollSeq = 0;
 const decoders = new Map<string, TextDecoder>();
 const busyCount = computed(() => tabs.value.filter((t) => t.running).length);
+const projectBusy = computed(() =>
+  !api.desktop || switchingProject.value || savingRequest.value || busyCount.value > 0 || streamRunning.value ||
+  copyBusy.value || runner.value.running || transferBusy.value,
+);
 const bodyText = computed(() => {
   const text = current.value.preview;
   if (current.value.running || !pretty.value || text.length > PREVIEW_LIMIT)
@@ -344,8 +361,13 @@ const bodyText = computed(() => {
     return text;
   }
 });
-const breadcrumbs = ref<Entry[]>([]);
 const parentOptions = computed(() => [...collections.value, ...folders.value]);
+const parentIndex = computed(() => new Map(parentOptions.value.map((entry) => [entry.id, entry])));
+const breadcrumbs = computed(() => folderTrail(folder.value, parentIndex.value));
+const parentLabels = computed(() => parentOptions.value.map((entry) => ({
+  id: entry.id,
+  name: folderTrail(entry.id, parentIndex.value).map((parent) => parent.name).join(" / "),
+})));
 const countEnabled = (p: Pair[]) => p.filter((p) => p.enabled && p.key).length;
 const canSend = computed(
   () =>
@@ -413,7 +435,7 @@ async function copyRequests(batch = false, target?: Entry) {
     } else {
       for (const [index, entry] of records.entries()) {
         copyProgress.value = `正在整理 ${index + 1}/${records.length}…`;
-        const payload = await api.get<unknown>(entry.id);
+        const payload = await store.get<unknown>(entry.id);
         if (entry.kind === "history") {
           const history = payload as { request: unknown; responseId?: string };
           const owner = history.responseId
@@ -447,7 +469,7 @@ async function copyRequests(batch = false, target?: Entry) {
       ? '正在保存集合、子文件夹及完整正文…'
       : `正在保存 ${items.length} 条请求及完整正文…`;
     const result = target && (target.kind === 'collection' || target.kind === 'folder')
-      ? await api.copyCollection(target.id, items, {
+      ? await store.copyCollection(target.id, items, {
           environment: JSON.parse(JSON.stringify(environment.value)),
           globals: JSON.parse(JSON.stringify(globals.value)),
         })
@@ -545,12 +567,13 @@ async function guard(fn: () => Promise<void>) {
     notice.value = String(e);
   }
 }
-function addTab(request = freshRequest(), saved = "") {
+function addTab(request?: RequestDoc, saved = "", draftKey?: string) {
   if (tabs.value.length >= 12) {
     notice.value = "最多打开 12 个请求标签，请先关闭不需要的标签";
     return;
   }
-  const tab = newTab(request, saved);
+  const tab = request ? newTab(request, saved) : blankTab(nav.value === "request" ? folder.value : "");
+  if (draftKey) tab.key = draftKey;
   tabs.value.push(tab);
   selected.value = tab.key;
 }
@@ -564,9 +587,10 @@ async function closeTab(tab: Tab) {
       decoders.delete(tab.responseId);
     }
     tabs.value = tabs.value.filter((t) => t.key !== tab.key);
-    if (!tabs.value.length) tabs.value = [newTab()];
+    if (!tabs.value.length) tabs.value = [blankTab()];
     if (selected.value === tab.key) selected.value = tabs.value[0]!.key;
-    await api.remove(tab.key);
+    await draftWrite.catch(() => {});
+    await store.remove(tab.key);
   };
   if (tab.running || dirty(tab))
     confirm(
@@ -582,7 +606,7 @@ async function refreshList() {
   loading.value = true;
   loadError.value = "";
   try {
-    const result = await api.list(
+    const result = await store.list(
       nav.value,
       search.value,
       page.value,
@@ -599,60 +623,112 @@ async function refreshList() {
 }
 async function refreshStructure() {
   const [c, e, f, g] = await Promise.all([
-    api.list("collection"),
-    api.list("environment"),
-    api.list("folder"),
-    api.list("globals"),
+    store.all("collection"),
+    store.all("environment"),
+    store.all("folder"),
+    store.list("globals"),
   ]);
-  collections.value = c.items;
-  environments.value = e.items;
-  folders.value = f.items;
+  collections.value = c;
+  environments.value = e;
+  folders.value = f;
+  if (folder.value && !parentOptions.value.some((p) => p.id === folder.value)) enterFolder();
   if (g.items[0]) {
     globalsId = g.items[0].id;
-    globals.value = (await api.get<Environment>(g.items[0].id)).values;
+    globals.value = (await store.get<Environment>(g.items[0].id)).values;
   }
 }
 async function loadEntry(entry: Entry) {
   await guard(async () => {
-    const payload = await api.get<unknown>(entry.id);
-    const request = normalizeRequest(
-      entry.kind === "history"
-        ? (payload as { request: unknown }).request
-        : payload,
-    );
+    const openDraft = entry.kind === "draft" && tabs.value.find((t) => t.key === entry.id);
+    if (openDraft) {
+      selected.value = openDraft.key;
+      return;
+    }
+    const payload = await store.get<unknown>(entry.id);
+    const history = entry.kind === "history" ? payload as {
+      request: unknown; source?: string; sourceGroupName?: string; status?: number; elapsedMs?: number;
+    } : null;
+    const request = normalizeRequest(history ? history.request : payload);
     if (entry.kind === "history" || entry.kind === "draft") request.id = uid();
     const existing = tabs.value.find((t) => t.request.id === request.id);
     if (existing) {
       selected.value = existing.key;
       return;
     }
-    addTab(request, entry.kind === "request" ? JSON.stringify(request) : "");
+    addTab(request, entry.kind === "request" ? JSON.stringify(request) : "", entry.kind === "draft" ? entry.id : undefined);
+    if (history?.source && current.value.request.id === request.id) {
+      notice.value = [history.source, history.sourceGroupName, new Date(entry.updated).toLocaleString(),
+        history.status && `HTTP ${history.status}`, history.elapsedMs != null && `${history.elapsedMs} ms`].filter(Boolean).join(" · ");
+    }
   });
 }
 function enterFolder(entry?: Entry) {
   folder.value = entry?.id ?? "";
-  breadcrumbs.value = entry ? [entry] : [];
   page.value = 0;
   void refreshList();
 }
 async function saveRequest() {
-  await guard(async () => {
-    const request = JSON.parse(JSON.stringify(doc.value)) as RequestDoc;
-    if (!request.name.trim()) throw new Error("请填写请求名称");
-    await api.put({
-      ...api.requestEntry(request),
-      url: publicUrl(request.url),
+  if (savingRequest.value) return;
+  savingRequest.value = true;
+  const tab = current.value;
+  try {
+    await guard(async () => {
+      const request = JSON.parse(JSON.stringify(tab.request)) as RequestDoc;
+      if (!request.name.trim()) throw new Error("请填写请求名称");
+      await store.put({
+        ...api.requestEntry(request),
+        url: publicUrl(request.url),
+      });
+      tab.saved = JSON.stringify(request);
+      await draftWrite.catch(() => {});
+      if (!dirty(tab)) await store.remove(tab.key);
+      await refreshList();
+      showToast("请求已保存到本机");
     });
-    current.value.saved = JSON.stringify(doc.value);
-    await api.remove(current.value.key);
-    await refreshList();
-    showToast("请求已保存到本机");
+  } finally {
+    savingRequest.value = false;
+  }
+}
+let draftWrite: Promise<void> = Promise.resolve();
+
+function saveDraft(tab: Tab) {
+  const request = JSON.parse(JSON.stringify(tab.request)) as RequestDoc;
+  const entry = { ...api.requestEntry(request, "draft"), id: tab.key };
+  draftWrite = draftWrite.catch(() => {}).then(() => store.put(entry));
+  return draftWrite;
+}
+
+async function flushDrafts() {
+  clearTimeout(draftTimer);
+  for (const tab of tabs.value.filter(dirty)) await saveDraft(tab);
+}
+
+async function changeProject(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const next = props.projects.find((item) => item.id === select.value);
+  select.value = props.projectId;
+  if (!next || next.id === props.projectId || projectBusy.value) return;
+  switchingProject.value = true;
+  try {
+    await guard(async () => {
+      await flushDrafts();
+      emit("selectProject", next);
+    });
+  } finally {
+    switchingProject.value = false;
+  }
+}
+
+function newProject() {
+  askName("新建项目", "", async (name) => {
+    await flushDrafts();
+    emit("selectProject", await api.createProject(name));
   });
 }
 function createCollection() {
   askName("新建集合", "新建集合", async (name) => {
     const id = uid();
-    await api.put({
+    await store.put({
       id,
       kind: "collection",
       parent: "",
@@ -686,7 +762,7 @@ function createFolder() {
     return;
   }
   askName("新建文件夹", "新建文件夹", async (name) => {
-    await api.put({
+    await store.put({
       id: uid(),
       kind: "folder",
       parent: folder.value,
@@ -706,14 +782,14 @@ function createFolder() {
 }
 function deleteEntry(entry: Entry) {
   confirm(`删除“${entry.name}”及其内容？此操作不可撤销。`, async () => {
-    await api.remove(entry.id);
+    await store.remove(entry.id);
     await refreshStructure();
     await refreshList();
   });
 }
 function clearHistory() {
   confirm("清空本地请求历史？已保存的集合不会被删除。", async () => {
-    await api.clearHistory();
+    await store.clearHistory();
     await refreshList();
   });
 }
@@ -722,7 +798,7 @@ async function selectEnvironment() {
   environmentLoading.value = true;
   try {
     const next = environmentId.value
-      ? await api.get<Environment>(environmentId.value)
+      ? await store.get<Environment>(environmentId.value)
       : { name: "无环境", values: [] };
     if (seq === envSeq) environment.value = next;
   } catch (e) {
@@ -739,7 +815,7 @@ async function openEnvironment(id = environmentId.value) {
     editEnvKind.value = "environment";
     editEnvId.value = id;
     editEnv.value = id
-      ? await api.get<Environment>(id)
+      ? await store.get<Environment>(id)
       : { name: "新环境", values: [] };
     modal.value = "environment";
     modalError.value = "";
@@ -747,7 +823,7 @@ async function openEnvironment(id = environmentId.value) {
 }
 async function openGlobals() {
   await guard(async () => {
-    const list = await api.list("globals");
+    const list = await store.list("globals");
     editEnvKind.value = "globals";
     editEnvId.value = list.items[0]?.id ?? "";
     editEnv.value = {
@@ -763,7 +839,7 @@ async function saveEnvironment() {
   try {
     if (!editEnv.value.name.trim()) throw new Error("请填写环境名称");
     const id = editEnvId.value || uid();
-    await api.put({
+    await store.put({
       id,
       kind: editEnvKind.value,
       parent: "",
@@ -813,10 +889,10 @@ async function parentContext(request: RequestDoc) {
     if (visited.has(id) || visited.size >= 16)
       throw new Error("集合层级循环或过深");
     visited.add(id);
-    const payload = await api.get<(typeof parents)[number]>(id);
+    const payload = await store.get<(typeof parents)[number]>(id);
     payload._id = id;
     parents.unshift(payload);
-    id = parentOptions.value.find((p) => p.id === id)?.parent ?? "";
+    id = parentIndex.value.get(id)?.parent ?? "";
   }
   for (const p of parents) {
     if (p.variables) scope.push(p.variables);
@@ -861,7 +937,7 @@ async function scriptNetwork(raw: unknown, owner: Tab, signal: AbortSignal) {
   );
   children.get(owner.key)?.add(spec.id);
   try {
-    const response = await api.send(spec);
+    const response = await api.send(spec, props.projectId);
     if (response.error) throw new Error(response.error);
     const body = await fullScriptBody(response.id, response.bytes);
     return { ...response, body };
@@ -927,11 +1003,11 @@ async function applyScript(
     const entry = parentOptions.value.find((p) => p.id === owner._id);
     if (entry) {
       const { _id, ...payload } = owner;
-      await api.put({ ...entry, payload });
+      await store.put({ ...entry, payload });
     }
   }
   globalsId ||= uid();
-  await api.put({
+  await store.put({
     id: globalsId,
     kind: "globals",
     parent: "",
@@ -942,7 +1018,7 @@ async function applyScript(
     payload: { name: "全局变量", values: globals.value },
   });
   if (environmentId.value)
-    await api.put({
+    await store.put({
       id: environmentId.value,
       kind: "environment",
       parent: "",
@@ -1023,7 +1099,7 @@ async function sendRequest(
     tab.running = true;
     decoders.set(spec.id, new TextDecoder());
     startPolling();
-    const response = await api.send(spec);
+    const response = await api.send(spec, props.projectId);
     tab.response = response;
     tab.error = response.error ?? "";
     const post = [
@@ -1045,7 +1121,7 @@ async function sendRequest(
     }
     const history = historyRequest(snapshot);
     history.id = uid();
-    await api
+    await store
       .put({
         ...api.requestEntry(history, "history"),
         url: publicUrl(history.url),
@@ -1110,7 +1186,7 @@ async function startRunner() {
         if (parents.has(f.parent)) parents.add(f.id);
     const records: Entry[] = [];
     for (let pageNo = 0; pageNo < 100; pageNo++) {
-      const p = await api.list("request", "", pageNo);
+      const p = await store.list("request", "", pageNo);
       records.push(
         ...p.items.filter((e) => !folder.value || parents.has(e.parent)),
       );
@@ -1132,7 +1208,7 @@ async function startRunner() {
         if (runnerStop) break;
         if (++steps > 10000)
           throw new Error("运行步骤超过 10,000，已停止可能的循环");
-        const request = normalizeRequest(await api.get(records[index]!.id));
+        const request = normalizeRequest(await store.get(records[index]!.id));
         const tab = newTab(request, JSON.stringify(request));
         tabs.value.push(tab);
         selected.value = tab.key;
@@ -1289,6 +1365,22 @@ async function chooseImport() {
     if (typeof path === "string") importText.value = await api.readFile(path);
   });
 }
+function openHistoryImport() {
+  closeModal();
+  historyImportOpen.value = true;
+}
+async function historyImported(report: api.HistoryImportReport) {
+  historyImportOpen.value = false;
+  nav.value = "history";
+  search.value = "";
+  page.value = 0;
+  const counts = [`已导入 ${report.imported} 条历史`];
+  if (report.enriched) counts.push(`补全 ${report.enriched} 条正文`);
+  if (report.duplicates) counts.push(`跳过 ${report.duplicates} 条重复记录`);
+  if (report.skipped) counts.push(`${report.skipped} 条无法导入`);
+  notice.value = counts.join("，") + "。";
+  await refreshList();
+}
 async function runImport() {
   transferBusy.value = true;
   modalError.value = "";
@@ -1304,7 +1396,7 @@ async function runImport() {
             ? importText.value
             : await api.parseDefinition(importText.value),
         );
-    await api.importDocuments([
+    await store.importDocuments([
       ...result.documents,
       ...result.requests.map((request) => ({
         ...api.requestEntry(request),
@@ -1377,15 +1469,9 @@ watch(
     const tab = current.value;
     draftTimer = setTimeout(() => {
       if (!dirty(tab) || !api.desktop) return;
-      void api
-        .put({
-          ...api.requestEntry(tab.request, "draft"),
-          id: tab.key,
-          payload: JSON.parse(JSON.stringify(tab.request)),
-        })
-        .catch((e) => {
-          notice.value = `草稿保存失败：${e}`;
-        });
+      void saveDraft(tab).catch((e) => {
+        notice.value = `草稿保存失败：${e}`;
+      });
     }, 1000);
   },
 );
@@ -1442,6 +1528,7 @@ onUnmounted(() => {
 <template>
   <section
     ref="workbench"
+    :inert="switchingProject"
     :class="['posttool', { 'pt-sidebar-resizing': sidebarResizing }]"
     :style="{ '--pt-sidebar-width': `${sidebarWidth}px` }"
     aria-label="postTool API 工作台"
@@ -1451,6 +1538,16 @@ onUnmounted(() => {
         <span class="pt-brand-mark"><PostToolIcon name="bolt" /></span>
         <div><strong>postTool</strong><span>API 工作台</span></div>
         <span class="pt-local-tag" title="数据保存在本机"><PostToolIcon name="shield" /></span>
+      </div>
+      <div class="pt-project-row">
+        <label>项目
+          <select :value="props.projectId" aria-label="当前项目" :disabled="projectBusy" @change="changeProject">
+            <option v-for="item in props.projects" :key="item.id" :value="item.id">{{ item.name }}</option>
+          </select>
+        </label>
+        <button class="pt-icon-button" aria-label="新建项目" title="新建项目" :disabled="projectBusy" @click="newProject">
+          <PostToolIcon name="plus" />
+        </button>
       </div>
       <div class="pt-side-actions">
         <button class="pt-new-request" @click="addTab()">
@@ -1539,10 +1636,15 @@ onUnmounted(() => {
           ＋ 文件夹
         </button>
       </div>
-      <div v-if="breadcrumbs.length" class="pt-breadcrumb">
-        <button @click="enterFolder()">集合</button
-        ><span>/ {{ breadcrumbs[0]?.name }}</span>
-      </div>
+      <nav v-if="nav === 'request' && breadcrumbs.length" class="pt-breadcrumb" aria-label="当前目录">
+        <button @click="enterFolder()">集合</button>
+        <template v-for="part in breadcrumbs" :key="part.id">
+          <span aria-hidden="true">/</span>
+          <button :title="part.name" :aria-current="part.id === folder ? 'location' : undefined" @click="enterFolder(part)">
+            {{ part.name }}
+          </button>
+        </template>
+      </nav>
       <div class="pt-copy-toolbar" aria-label="批量复制请求">
         <label title="全选当前页（每页最多 100 条）">
           <input
@@ -1601,7 +1703,8 @@ onUnmounted(() => {
             }}</span
             ><span class="pt-entry-info"
               ><span>{{ entry.name }}</span
-              ><small v-if="entry.url">{{ entry.url }}</small></span
+              ><small v-if="entry.kind === 'history'">{{ new Date(entry.updated).toLocaleString() }} · {{ entry.url }}</small>
+              <small v-else-if="entry.url">{{ entry.url }}</small></span
             ></button
           ><button
             :aria-label="`更多操作 ${entry.name}`"
@@ -1623,9 +1726,10 @@ onUnmounted(() => {
           ›
         </button>
       </div>
-      <button v-if="nav === 'history'" class="pt-clear" @click="clearHistory">
-        清空历史
-      </button>
+      <div v-if="nav === 'history'" class="pt-history-actions">
+        <button :disabled="!api.desktop" @click="openHistoryImport">导入历史</button>
+        <button class="pt-clear" @click="clearHistory">清空历史</button>
+      </div>
       <div class="pt-side-footer">
         <button
           @click="
@@ -1767,6 +1871,7 @@ onUnmounted(() => {
       <PostToolStream
         v-if="streamOpened"
         :active="active && clientMode === 'stream'"
+        @running="streamRunning = $event"
       /><template v-if="active && clientMode === 'http'"
         ><div class="pt-tabs" role="tablist" aria-label="打开的请求">
           <div
@@ -1813,16 +1918,16 @@ onUnmounted(() => {
           <select v-model="doc.parent" aria-label="所属集合">
             <option value="">未分组</option>
             <option
-              v-for="parent in parentOptions"
+              v-for="parent in parentLabels"
               :key="parent.id"
               :value="parent.id"
             >
-              {{ parent.kind === "folder" ? "↳ " : "" }}{{ parent.name }}
+              {{ parent.name }}
             </option>
           </select>
           <button
             class="pt-save-button"
-            :disabled="!api.desktop"
+            :disabled="!api.desktop || savingRequest"
             @click="saveRequest"
           >
             <PostToolIcon name="save" />保存 <kbd>Ctrl S</kbd>
@@ -1984,6 +2089,7 @@ onUnmounted(() => {
               v-if="doc.auth.type === 'oauth2'"
               v-model="doc.auth"
               :request="doc"
+              :project-id="props.projectId"
             />
             <p class="pt-hint">
               鉴权值可引用环境变量。自动生成的鉴权头与手填 Header 冲突时会提示。
@@ -2256,9 +2362,13 @@ onUnmounted(() => {
         <span>{{ busyCount ? "网络任务运行中" : "就绪" }}</span>
       </footer>
     </main>
+    <PostToolHistoryImport v-if="historyImportOpen && active"
+      :project-id="props.projectId" :project-name="props.projects.find(p => p.id === props.projectId)?.name ?? '当前项目'"
+      @close="historyImportOpen = false" @imported="historyImported" />
     <PostToolCollection
       v-if="collectionEditing && active"
       :entry="collectionEditing"
+      :project-id="props.projectId"
       @close="collectionEditing = null"
       @saved="refreshStructure"
     />
@@ -2316,6 +2426,7 @@ onUnmounted(() => {
               <p class="pt-hint">数据在本机加密保存；勾选敏感值后隐藏显示。</p>
             </template>
             <template v-else-if="modal === 'import'">
+              <button :disabled="!api.desktop" @click="openHistoryImport">从 Apifox 或 Postman 导入发送历史</button>
               <p class="pt-hint">
                 粘贴 cURL、Postman Collection / Environment 或 OpenAPI
                 JSON。导入内容不会作为命令执行。

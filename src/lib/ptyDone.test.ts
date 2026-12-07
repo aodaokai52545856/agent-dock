@@ -85,7 +85,7 @@ test('notice copy names the tool and session', () => {
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 test('project lists show open and running counts', () => {
-  for (const file of ['components/SideBar.vue', 'components/BridgeSideBar.vue']) {
+  for (const file of ['components/SidebarProjectPicker.vue', 'components/BridgeSideBar.vue']) {
     const src = readFileSync(join(root, file), 'utf8')
     assert.match(src, /project-busy/)
     assert.match(src, /个正在运行/)
