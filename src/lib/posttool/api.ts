@@ -70,10 +70,10 @@ export function projectStore(projectId: string) {
   return {
     list,
     all,
-    get: <T>(id: string) => call<T>("document_get", { projectId, id }),
+    get: <T>(id: string, kind?: string) => call<T>("document_get", { projectId, id, kind }),
     put: (document: Entry) => call<void>("document_put", { projectId, document }),
     importDocuments: (documents: Entry[]) => call<void>("document_import", { projectId, documents }),
-    remove: (id: string) => call<void>("document_delete", { projectId, id }),
+    remove: (id: string, kind?: string) => call<void>("document_delete", { projectId, id, kind }),
     clearHistory: () => call<void>("history_clear", { projectId }),
     copyCollection: (id: string, openItems: CopyItem[], context: unknown) =>
       call<CopyResult>("copy_collection", { projectId, id, openItems, context }),
@@ -92,6 +92,18 @@ export interface HistoryImportReport {
   enriched: number;
   duplicates: number;
   skipped: number;
+}
+export interface HistoryLocation {
+  directory: string;
+  defaultDirectory: string;
+  custom: boolean;
+}
+export const getHistoryLocation = () => call<HistoryLocation>("history_location");
+export const historyLocationChanged = "posttool-history-location-changed";
+export async function setHistoryLocation(path: string | null) {
+  const location = await call<HistoryLocation>("history_set_location", { path });
+  window.dispatchEvent(new Event(historyLocationChanged));
+  return location;
 }
 export const previewHistory = (provider: HistoryProvider, path: string | null) =>
   call<HistoryPreview>("history_preview", { provider, path });

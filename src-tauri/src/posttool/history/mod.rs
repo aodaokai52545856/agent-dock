@@ -3,7 +3,7 @@ mod apifox;
 mod chromium;
 mod postman;
 
-use super::{projects, storage};
+use super::{history_store, storage};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -16,6 +16,8 @@ struct HistoryBatch {
     rows: Vec<HistoryRow>,
     skipped: usize,
 }
+
+type BatchVisitor<'a> = dyn FnMut(HistoryBatch) -> Result<(), String> + 'a;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -57,10 +59,16 @@ impl Provider {
             Self::Postman => "Postman",
         }
     }
-    fn read(self, path: Option<&Path>, include_body: bool) -> Result<HistoryBatch, String> {
+    fn read(
+        self,
+        path: Option<&Path>,
+        include_body: bool,
+        group: Option<&str>,
+        visit: &mut BatchVisitor<'_>,
+    ) -> Result<(), String> {
         match self {
-            Self::Apifox => apifox::read(path, include_body),
-            Self::Postman => postman::read(path, include_body),
+            Self::Apifox => apifox::read(path, include_body, group, visit),
+            Self::Postman => postman::read(path, include_body, group, visit),
         }
     }
 }
@@ -77,32 +85,34 @@ pub struct Preview {
     skipped: usize,
 }
 
-fn preview(batch: HistoryBatch) -> Preview {
+fn preview(provider: Provider, path: Option<&Path>) -> Result<Preview, String> {
     let mut groups = BTreeMap::new();
-    for row in batch.rows {
-        let group = groups
-            .entry(row.group.clone())
-            .or_insert_with(|| SourceGroup {
-                name: if row.group_name.is_empty() {
-                    if row.group.is_empty() {
-                        "未标注来源项目".into()
+    let mut skipped = 0usize;
+    provider.read(path, false, None, &mut |batch| {
+        skipped = skipped.saturating_add(batch.skipped);
+        for row in batch.rows {
+            let group = groups
+                .entry(row.group.clone())
+                .or_insert_with(|| SourceGroup {
+                    name: if row.group_name.is_empty() {
+                        if row.group.is_empty() {
+                            "未标注来源项目".into()
+                        } else {
+                            row.group.clone()
+                        }
                     } else {
-                        row.group.clone()
-                    }
-                } else {
-                    row.group_name
-                },
-                id: row.group,
-                count: 0,
-            });
-        group.count += 1;
-    }
+                        row.group_name
+                    },
+                    id: row.group,
+                    count: 0,
+                });
+            group.count += 1;
+        }
+        Ok(())
+    })?;
     let mut groups: Vec<_> = groups.into_values().collect();
     groups.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
-    Preview {
-        groups,
-        skipped: batch.skipped,
-    }
+    Ok(Preview { groups, skipped })
 }
 
 #[tauri::command]
@@ -110,13 +120,9 @@ pub async fn posttool_history_preview(
     provider: Provider,
     path: Option<String>,
 ) -> Result<Preview, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        provider
-            .read(path.as_deref().map(Path::new), false)
-            .map(preview)
-    })
-    .await
-    .map_err(super::err)?
+    tauri::async_runtime::spawn_blocking(move || preview(provider, path.as_deref().map(Path::new)))
+        .await
+        .map_err(super::err)?
 }
 
 fn sensitive(key: &str) -> bool {
@@ -275,29 +281,43 @@ pub struct ImportReport {
     skipped: usize,
 }
 
-fn import(
-    dir: &Path,
+fn import_batches(
+    store: history_store::Project<'_>,
     provider: Provider,
-    batch: HistoryBatch,
+    group: &str,
+    include_body: bool,
+    read: impl FnOnce(&mut BatchVisitor<'_>) -> Result<(), String>,
+) -> Result<ImportReport, String> {
+    let mut report = ImportReport::default();
+    let mut count = 0;
+    (report.imported, report.enriched) = storage::import_history_documents(store, |save| {
+        read(&mut |batch| {
+            report.skipped = report.skipped.saturating_add(batch.skipped);
+            for row in batch.rows.into_iter().filter(|row| row.group == group) {
+                if let Some(doc) = document(provider, row, include_body) {
+                    save(doc)?;
+                    count += 1;
+                } else {
+                    report.skipped = report.skipped.saturating_add(1);
+                }
+            }
+            Ok(())
+        })
+    })?;
+    report.duplicates = count - report.imported - report.enriched;
+    Ok(report)
+}
+
+fn import(
+    store: history_store::Project<'_>,
+    provider: Provider,
+    path: Option<&Path>,
     group: &str,
     include_body: bool,
 ) -> Result<ImportReport, String> {
-    let mut report = ImportReport {
-        skipped: batch.skipped,
-        ..Default::default()
-    };
-    let mut documents = Vec::new();
-    for row in batch.rows.into_iter().filter(|row| row.group == group) {
-        if let Some(doc) = document(provider, row, include_body) {
-            documents.push(doc);
-        } else {
-            report.skipped += 1;
-        }
-    }
-    let count = documents.len();
-    (report.imported, report.enriched) = storage::import_history_documents(dir, documents)?;
-    report.duplicates = count - report.imported - report.enriched;
-    Ok(report)
+    import_batches(store, provider, group, include_body, |visit| {
+        provider.read(path, include_body, Some(group), visit)
+    })
 }
 
 #[tauri::command]
@@ -310,12 +330,33 @@ pub async fn posttool_history_import(
     include_body: bool,
 ) -> Result<ImportReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = projects::project_dir(&app, project_id.as_deref())?;
-        let batch = provider.read(path.as_deref().map(Path::new), include_body)?;
-        import(&dir, provider, batch, &group, include_body)
+        history_store::with_project(&app, project_id.as_deref(), |store| {
+            import(
+                store,
+                provider,
+                path.as_deref().map(Path::new),
+                &group,
+                include_body,
+            )
+        })
     })
     .await
     .map_err(super::err)?
+}
+
+#[cfg(test)]
+fn read_all(
+    provider: Provider,
+    path: Option<&Path>,
+    include_body: bool,
+) -> Result<HistoryBatch, String> {
+    let mut all = HistoryBatch::default();
+    provider.read(path, include_body, None, &mut |page| {
+        all.rows.extend(page.rows);
+        all.skipped = all.skipped.saturating_add(page.skipped);
+        Ok(())
+    })?;
+    Ok(all)
 }
 
 #[cfg(test)]
@@ -370,25 +411,61 @@ mod tests {
     #[test]
     fn importing_again_can_add_a_missing_body_without_duplicating_a_send() {
         let dir = tempfile::tempdir().unwrap();
+        let store = history_store::Project::default_project(dir.path());
         let batch = || HistoryBatch {
             rows: vec![row()],
             skipped: 0,
         };
-        let run = |body| import(dir.path(), Provider::Postman, batch(), "team-a", body).unwrap();
-        assert_eq!(
-            import(dir.path(), Provider::Postman, batch(), "team-b", true)
-                .unwrap()
-                .imported,
-            0
-        );
-        assert_eq!(run(false).imported, 1);
-        assert_eq!(run(false).duplicates, 1);
-        assert_eq!(run(true).enriched, 1);
-        assert_eq!(run(true).duplicates, 1);
-        assert_eq!(run(false).duplicates, 1);
+        let run = |group: &str, body| {
+            import_batches(
+                store,
+                Provider::Postman,
+                group,
+                body,
+                |visit| visit(batch()),
+            )
+            .unwrap()
+        };
+        assert_eq!(run("team-b", true).imported, 0);
+        assert_eq!(run("team-a", false).imported, 1);
+        assert_eq!(run("team-a", false).duplicates, 1);
+        assert_eq!(run("team-a", true).enriched, 1);
+        assert_eq!(run("team-a", true).duplicates, 1);
+        assert_eq!(run("team-a", false).duplicates, 1);
         let id = document(Provider::Postman, row(), false).unwrap().id;
-        let saved = storage::get_document(dir.path(), &id).unwrap();
+        let saved = store.get(&id).unwrap();
         assert_eq!(saved["request"]["body"], row().body);
         assert_eq!(saved["sentAt"], row().sent_at);
+    }
+
+    #[test]
+    fn interrupted_import_keeps_prior_history_and_discards_all_staged_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = history_store::Project::default_project(dir.path());
+        let batch = |r| HistoryBatch {
+            rows: vec![r],
+            skipped: 0,
+        };
+        import_batches(store, Provider::Apifox, "team-a", false, |visit| {
+            visit(batch(row()))
+        })
+        .unwrap();
+        let result = import_batches(store, Provider::Apifox, "team-a", true, |visit| {
+            visit(batch(row()))?;
+            let mut second = row();
+            second.id = "send-2".into();
+            visit(batch(second))?;
+            Err("source interrupted".into())
+        });
+        assert!(result.is_err());
+        let db = history_store::database(dir.path()).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM documents", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            1
+        );
+        let id = document(Provider::Apifox, row(), false).unwrap().id;
+        assert_eq!(store.get(&id).unwrap()["request"]["bodyMode"], "none");
     }
 }

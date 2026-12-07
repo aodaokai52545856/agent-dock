@@ -1,4 +1,4 @@
-use super::{chromium, HistoryBatch, HistoryRow};
+use super::{chromium, BatchVisitor, HistoryBatch, HistoryRow, Provider};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -55,25 +55,16 @@ fn project_names(db: &Path) -> Option<HashMap<String, CachedProject>> {
     serde_json::from_reader(BufReader::new(file.take(MAX_BYTES + 1))).ok()
 }
 
-#[derive(Deserialize)]
-struct Projected {
-    #[serde(rename = "RequestHistory")]
-    rows: Vec<Value>,
-    #[serde(default)]
-    skipped: usize,
-}
-
 fn batch(
-    projected: Value,
+    rows: Vec<Value>,
+    skipped: usize,
     projects: &HashMap<String, CachedProject>,
-) -> Result<HistoryBatch, String> {
-    let data: Projected = serde_json::from_value(projected)
-        .map_err(|_| "无法识别 Apifox 请求历史的数据结构。".to_string())?;
+) -> HistoryBatch {
     let mut batch = HistoryBatch {
-        rows: Vec::with_capacity(data.rows.len()),
-        skipped: data.skipped,
+        rows: Vec::with_capacity(rows.len()),
+        skipped,
     };
-    for value in data.rows {
+    for value in rows {
         let Ok(mut row) = serde_json::from_value::<HistoryRow>(value) else {
             batch.skipped += 1;
             continue;
@@ -87,10 +78,15 @@ fn batch(
         }
         batch.rows.push(row);
     }
-    Ok(batch)
+    batch
 }
 
-pub(super) fn read(path: Option<&Path>, include_body: bool) -> Result<HistoryBatch, String> {
+pub(super) fn read(
+    path: Option<&Path>,
+    include_body: bool,
+    group: Option<&str>,
+    visit: &mut BatchVisitor<'_>,
+) -> Result<(), String> {
     let db = match path {
         Some(path) => find_leveldb(path).ok_or(
             "请选择 Apifox 用户数据目录、IndexedDB 目录或其中的 file__0.indexeddb.leveldb。",
@@ -99,8 +95,13 @@ pub(super) fn read(path: Option<&Path>, include_body: bool) -> Result<HistoryBat
             default_leveldb().ok_or("没有找到本机 Apifox 桌面请求历史，可手动选择用户数据目录。")?
         }
     };
-    let projected = chromium::read_apifox(&db, include_body)?;
-    batch(projected, &project_names(&db).unwrap_or_default())
+    let projects = project_names(&db).unwrap_or_default();
+    chromium::read_snapshot(&db, Provider::Apifox, include_body, group, &mut |page| {
+        if page.store != "RequestHistory" {
+            return Err("无法识别 Apifox 请求历史的数据结构。".into());
+        }
+        visit(batch(page.rows, page.skipped, &projects))
+    })
 }
 
 #[cfg(test)]
@@ -135,14 +136,14 @@ mod tests {
                 name: "Demo".into(),
             },
         )]);
-        let data = json!({
-            "RequestHistory": [
-                {"id":"7", "group":"3", "method":"GET", "url":"https://example.test/", "sentAt":1700000000000i64},
-                {"id":"8", "method":"GET"}
+        let rows = batch(
+            vec![
+                json!({"id":"7", "group":"3", "method":"GET", "url":"https://example.test/", "sentAt":1700000000000i64}),
+                json!({"id":"8", "method":"GET"}),
             ],
-            "skipped": 2
-        });
-        let rows = batch(data, &projects).unwrap();
+            2,
+            &projects,
+        );
         assert_eq!(rows.rows.len(), 1);
         assert_eq!(rows.rows[0].group_name, "Demo");
         assert_eq!(rows.skipped, 3);
@@ -151,9 +152,9 @@ mod tests {
     #[test]
     #[ignore = "requires a populated local Apifox desktop profile and a Chromium reader"]
     fn reads_local_apifox_history() {
-        use super::super::{import, storage, Provider};
+        use super::super::{history_store, import, Provider};
 
-        let batch = read(None, false).unwrap();
+        let batch = super::super::read_all(Provider::Apifox, None, false).unwrap();
         assert!(!batch.rows.is_empty());
         assert!(batch
             .rows
@@ -181,20 +182,15 @@ mod tests {
             .prefix("posttool-apifox-e2e-")
             .tempdir()
             .unwrap();
-        let first = import(target.path(), Provider::Apifox, batch, &group, false).unwrap();
-        assert!(first.imported > 0);
-        let again = import(
-            target.path(),
-            Provider::Apifox,
-            read(None, false).unwrap(),
-            &group,
-            false,
-        )
-        .unwrap();
+        let expected = batch.rows.iter().filter(|r| r.group == group).count();
+        let store = history_store::Project::default_project(target.path());
+        let first = import(store, Provider::Apifox, None, &group, true).unwrap();
+        assert_eq!(first.imported, expected);
+        let again = import(store, Provider::Apifox, None, &group, true).unwrap();
         assert_eq!(again.imported, 0);
         assert_eq!(again.duplicates, first.imported);
 
-        let db = storage::connect(target.path()).unwrap();
+        let db = history_store::database(target.path()).unwrap();
         let (id, ciphertext, nonce): (String, Vec<u8>, Vec<u8>) = db.query_row(
             "SELECT id,payload,nonce FROM documents WHERE kind='imported_history' AND updated=?1 AND method=?2 AND url=?3 LIMIT 1",
             rusqlite::params![sent_at, method, url],
@@ -202,7 +198,7 @@ mod tests {
         ).unwrap();
         assert_eq!(nonce.len(), 12);
         assert!(serde_json::from_slice::<Value>(&ciphertext).is_err());
-        let restored = storage::get_document(target.path(), &id).unwrap();
+        let restored = store.get(&id).unwrap();
         // Keep failure output free of the actual method, URL, parameters and credentials.
         assert!(restored["source"] == "Apifox" && restored["sourceGroup"] == group);
         assert!(restored["sentAt"].as_i64() == Some(sent_at));
@@ -216,9 +212,20 @@ mod tests {
         assert!(request["params"]
             .as_array()
             .is_some_and(|p| p.len() == params));
-        assert!(request["body"] == "" && request["bodyMode"] == "none");
+        let mut ids = db
+            .prepare("SELECT id FROM documents WHERE kind='imported_history'")
+            .unwrap();
+        let mut bodies = 0;
+        let mut body_bytes = 0;
+        for id in ids.query_map([], |r| r.get::<_, String>(0)).unwrap() {
+            let doc = store.get(&id.unwrap()).unwrap();
+            if doc["request"]["bodyMode"] != "none" {
+                bodies += 1;
+                body_bytes += doc["request"]["body"].as_str().unwrap_or_default().len();
+            }
+        }
         println!(
-            "Apifox temporary import: {source_count} rows in {project_count} projects, {} imported, {} duplicates on retry, {} skipped",
+            "Apifox temporary import: {source_count} rows in {project_count} projects, {} imported, {bodies} with bodies ({body_bytes} raw text bytes), {} duplicates on retry, {} skipped",
             first.imported, again.duplicates, first.skipped
         );
     }

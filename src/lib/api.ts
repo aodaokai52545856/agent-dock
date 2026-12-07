@@ -292,6 +292,11 @@ export async function readSessionDoc(projectId: string, path: string): Promise<S
   return invoke('read_session_doc', { projectId, path })
 }
 
+export async function openSessionHtml(projectId: string, path: string): Promise<void> {
+  if (!isTauri) throw new Error('请在 Agent Dock 桌面端打开本地文件。')
+  return invoke('open_session_html', { projectId, path })
+}
+
 export async function listSessionTurns(
   projectId: string,
   toolId: ToolId,

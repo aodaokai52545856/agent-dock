@@ -1,7 +1,6 @@
 // Runs in the isolated Chromium snapshot reader. Only the projected request leaves it.
 function apifoxSnapshot(value) {
   if (typeof value === "string") {
-    if (value.length > 16 * 1024 * 1024) return null;
     try { value = JSON.parse(value); } catch { return null; }
   }
   return value && typeof value === "object" && !Array.isArray(value) ? value : null;
@@ -86,6 +85,11 @@ function apifoxTime(input) {
   return typeof input === "string" ? Date.parse(input) : NaN;
 }
 
+function apifoxGroup(record) {
+  return typeof record?.projectId === "string" || Number.isSafeInteger(record?.projectId)
+    ? String(record.projectId) : "";
+}
+
 function projectApifox(store, record, includeBody) {
   if (store !== "RequestHistory" || record?.type !== "HTTP") return null;
   if (typeof record.id !== "string" && !Number.isSafeInteger(record.id)) return null;
@@ -110,8 +114,7 @@ function projectApifox(store, record, includeBody) {
     ? record.name : target.url;
   return {
     id,
-    group: typeof record.projectId === "string" || Number.isSafeInteger(record.projectId)
-      ? String(record.projectId) : "",
+    group: apifoxGroup(record),
     name, method, ...target, headers, ...body, sentAt,
     status: Number.isInteger(code) && code >= 100 && code <= 599 ? code : null,
     elapsedMs: Number.isFinite(time) && time >= 0 && Number.isSafeInteger(Math.round(time)) ? Math.round(time) : null,

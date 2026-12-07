@@ -801,7 +801,7 @@ fn decode_path(raw: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
-fn is_html_document(path: &Path) -> bool {
+pub(crate) fn is_html_document(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))

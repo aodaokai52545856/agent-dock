@@ -999,6 +999,7 @@ onUnmounted(() => {
 }
 
 .project-block { padding-bottom:0; }
+.project-block:has([aria-expanded='true']) { border-bottom-color: transparent; }
 
 .block-head {
   padding: 0 12px;

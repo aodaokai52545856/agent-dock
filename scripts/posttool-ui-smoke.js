@@ -3,6 +3,7 @@
 async (page) => {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.route("**/posttool-smoke", (route) =>
     route.fulfill({
@@ -23,9 +24,20 @@ async (page) => {
     localStorage.removeItem("posttool.sidebarWidth.v1");
     localStorage.removeItem("posttool.activeProject.v1");
     window.__posttoolSmoke = { documents: defaultDocuments, projectDocuments, responses, calls, requests, copies, collectionCopies: [] };
+    const defaultDirectory = "D:\\Dock\\agent_dock\\posttool\\history";
+    let historyDirectory = null;
+    const location = () => ({ directory: historyDirectory ?? defaultDirectory, defaultDirectory, custom: historyDirectory !== null });
     window.__TAURI_INTERNALS__ = {
       invoke: async (command, args = {}) => {
         calls.push(command);
+        if (command === "plugin:dialog|open") return args.options.directory ? "D:\\Archives\\API" : window.__posttoolSmoke.fileChoice ?? null;
+        if (command === "posttool_history_location") return location();
+        if (command === "posttool_history_set_location") {
+          if (window.__posttoolSmoke.failLocation) throw Error("测试目录不可写");
+          historyDirectory = args.path;
+          return location();
+        }
+        if (command === "posttool_file_read") return "curl https://example.test/from-file";
         if (command === "posttool_project_list") return structuredClone(projects);
         if (command === "posttool_project_create") {
           const project = { id: crypto.randomUUID(), name: args.name };
@@ -90,6 +102,7 @@ async (page) => {
         }
         if (command === "posttool_document_get") {
           if (!documents.has(args.id)) throw Error("文档不存在");
+          if (args.kind && args.kind !== documents.get(args.id).kind) throw Error("错误的文档类型");
           return JSON.parse(JSON.stringify(documents.get(args.id).payload));
         }
         if (command === "posttool_document_put") {
@@ -97,6 +110,10 @@ async (page) => {
             args.document.id,
             JSON.parse(JSON.stringify(args.document)),
           );
+          return;
+        }
+        if (command === "posttool_document_import") {
+          for (const doc of args.documents) documents.set(doc.id, structuredClone(doc));
           return;
         }
         if (command === "posttool_document_delete") {
@@ -580,7 +597,82 @@ async (page) => {
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
   const sendsBeforeImport = await page.evaluate(() => window.__posttoolSmoke.requests.length);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator(".pt-side-footer").getByRole("button", {name: "导入", exact: true}).click();
+  const sourceDialog = page.getByRole("dialog", {name: "导入 API 数据"});
+  const historySource = sourceDialog.getByRole("button", {name: /导入发送历史.*Apifox.*Postman/});
+  await historySource.waitFor();
+  if (!(await historySource.evaluate(button => button === document.activeElement))) throw Error("History import must be reachable immediately by keyboard");
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
+    const styling = await historySource.evaluate(button => {
+      const css = getComputedStyle(button);
+      return { visible: css.borderTopStyle !== "none" && parseFloat(css.borderTopWidth) >= 1 && css.backgroundColor !== "rgba(0, 0, 0, 0)", height: button.offsetHeight };
+    });
+    if (!styling.visible || styling.height < 40) throw Error("History source must look like a button before hover");
+    await page.screenshot({path: ".pwtmp/posttool-import-" + theme + ".png"});
+  }
+  const inheritsTheme = await page.evaluate(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--ad-text", "#c5a7e2");
+    root.style.setProperty("--ad-accent", "#c37fa5");
+    const matches = [document.querySelector(".posttool"), document.querySelector(".pt-import-dialog")].every(node =>
+      ["--ad-text", "--ad-accent"].every(token =>
+        getComputedStyle(node).getPropertyValue(token).trim() === getComputedStyle(root).getPropertyValue(token).trim()));
+    root.style.removeProperty("--ad-text");
+    root.style.removeProperty("--ad-accent");
+    return matches;
+  });
+  if (!inheritsTheme) throw Error("PostTool or its dialog overrode the main window theme");
+  await historySource.click();
+  await page.getByRole("dialog", {name: "导入发送历史"}).getByRole("button", {name: "返回导入方式"}).click();
+  const fileSource = sourceDialog.getByRole("button", {name: /选择本地文件/});
+  await fileSource.click();
+  await fileSource.waitFor(); // Cancelled file selection stays in the picker.
+  await page.evaluate(() => window.__posttoolSmoke.fileChoice = "D:\\Fixtures\\one.txt");
+  await fileSource.click();
+  const contentDialog = page.getByRole("dialog", {name: "导入文件或文本"});
+  if (await contentDialog.getByLabel("导入内容").inputValue() !== "curl https://example.test/from-file") throw Error("File did not populate the import editor");
+  await contentDialog.getByRole("button", {name: "返回导入方式"}).click();
+  await sourceDialog.getByRole("button", {name: /粘贴文本/}).click();
+  await contentDialog.getByLabel("导入内容").fill("curl https://example.test/pasted");
+  await contentDialog.getByLabel("导入内容").press("Control+Enter");
+  await contentDialog.getByRole("button", {name: "导入到项目"}).click();
+  await contentDialog.waitFor({state: "hidden"});
+  await page.waitForFunction(() => document.querySelector('[aria-label="请求 URL"]').value === "https://example.test/pasted");
   await page.getByRole("tab", {name: "历史", exact: true}).click();
+  const settingsButton = page.getByRole("group", {name: "历史管理"}).getByRole("button", {name: "存储设置"});
+  const storageDialog = page.getByRole("dialog", {name: "历史存储设置"});
+  await settingsButton.click();
+  const directory = storageDialog.getByLabel("历史存储目录");
+  await directory.waitFor();
+  if (!(await directory.textContent()).endsWith("agent_dock\\posttool\\history")) throw Error("Default history directory missing");
+  await page.screenshot({path: ".pwtmp/posttool-history-storage.png"});
+  await storageDialog.getByRole("button", {name: "选择目录…"}).click();
+  await page.evaluate(() => window.__posttoolSmoke.failLocation = true);
+  await storageDialog.getByRole("button", {name: "保存目录"}).click();
+  await storageDialog.getByRole("alert").filter({hasText: "目录不可写"}).waitFor();
+  await page.evaluate(() => window.__posttoolSmoke.failLocation = false);
+  await storageDialog.getByRole("button", {name: "保存目录"}).click();
+  await storageDialog.waitFor({state: "hidden"});
+  await page.evaluate(async () => { window.__closeSettingsTest = await (await import("/scripts/posttool-ui-entry.ts")).mountSettingsDrawer(); });
+  const globalSettings = page.getByRole("dialog", {name: "设置", exact: true});
+  await globalSettings.getByRole("button", {name: "终端与工具"}).click();
+  await globalSettings.getByRole("button", {name: "存储设置"}).click();
+  await directory.waitFor();
+  if (await directory.textContent() !== "D:\\Archives\\API") throw Error("Global and local history settings diverged");
+  await storageDialog.getByRole("button", {name: "恢复默认目录"}).click();
+  await storageDialog.getByRole("button", {name: "保存目录"}).click();
+  await storageDialog.waitFor({state: "hidden"});
+  await page.evaluate(() => window.__closeSettingsTest());
+  await page.setViewportSize({width: 660, height: 720});
+  await page.getByRole("button", {name: "项目导航"}).click();
+  await settingsButton.waitFor();
+  if (await page.getByLabel("请求 URL", {exact: true}).isVisible()) throw Error("Compact navigation must have the full workspace");
+  await page.getByRole("button", {name: "返回请求"}).click();
+  await page.getByLabel("请求 URL", {exact: true}).waitFor();
+  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error("Compact request editor overflow");
+  await page.setViewportSize({width: 1280, height: 800});
   await page.getByRole("button", {name: "导入历史", exact: true}).click();
   const historyDialog = page.getByRole("dialog", {name: "导入发送历史"});
   await historyDialog.getByRole("button", {name: "读取历史"}).click();

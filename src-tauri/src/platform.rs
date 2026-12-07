@@ -1,6 +1,59 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+// Use the browser registered for web links even when an editor owns .html files.
+#[cfg(windows)]
+pub fn open_html_in_browser(url: &tauri::Url) -> Result<(), String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE};
+
+    let protocol: Vec<_> = "https".encode_utf16().chain([0]).collect();
+    let verb: Vec<_> = "open".encode_utf16().chain([0]).collect();
+    let query = |buffer, size: &mut u32| unsafe {
+        AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, protocol.as_ptr(), verb.as_ptr(), buffer, size)
+    };
+    let mut size = 0;
+    query(null_mut(), &mut size);
+    let mut buffer = vec![0u16; size as usize];
+    if size < 2 || query(buffer.as_mut_ptr(), &mut size) != 0 {
+        return Err("无法找到默认浏览器，请先设置系统默认浏览器。".into());
+    }
+    let browser = OsString::from_wide(&buffer[..size as usize - 1]);
+    Command::new(browser).arg(url.as_str()).spawn()
+        .map(|_| ()).map_err(|err| format!("无法启动浏览器：{err}"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_html_in_browser(url: &tauri::Url) -> Result<(), String> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+
+    let web = NSURL::URLWithString(&NSString::from_str("https://localhost/")).unwrap();
+    let browser = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&web)
+        .and_then(|app| app.path()).ok_or("无法找到系统默认浏览器。")?;
+    let status = Command::new("/usr/bin/open").arg("-a").arg(browser.to_string())
+        .arg(url.as_str()).status().map_err(|err| format!("无法启动浏览器：{err}"))?;
+    if status.success() { Ok(()) } else { Err("浏览器未能打开文档。".into()) }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn open_html_in_browser(url: &tauri::Url) -> Result<(), String> {
+    let desktop = Command::new("xdg-mime").args(["query", "default", "x-scheme-handler/https"]).output();
+    if let Ok(output) = desktop {
+        let name = String::from_utf8_lossy(&output.stdout);
+        let id = name.trim();
+        if output.status.success() && id.ends_with(".desktop") && !id.starts_with('-')
+            && Command::new("gtk-launch").arg(id).arg(url.as_str()).status().is_ok_and(|s| s.success()) {
+            return Ok(());
+        }
+    }
+    let status = Command::new("xdg-open").arg(url.as_str())
+        .status().map_err(|err| format!("无法启动浏览器：{err}"))?;
+    if status.success() { Ok(()) } else { Err("浏览器未能打开文档。".into()) }
+}
+
 pub fn default_shell() -> String {
     #[cfg(windows)]
     {

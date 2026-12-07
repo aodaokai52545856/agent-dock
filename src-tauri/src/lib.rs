@@ -554,6 +554,12 @@ async fn list_session_docs(
 }
 
 #[tauri::command]
+async fn open_session_html(app: AppHandle, project_id: String, path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || session_cite::open_session_html(&app, &project_id, &path))
+        .await.map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 async fn read_session_doc(app: AppHandle, project_id: String, path: String) -> Result<SessionDocBody, String> {
     tauri::async_runtime::spawn_blocking(move || session_cite::read_session_doc(&app, &project_id, &path))
         .await
@@ -1303,6 +1309,8 @@ pub fn run() {
             posttool::storage::posttool_document_import,
             posttool::storage::posttool_document_delete,
             posttool::storage::posttool_history_clear,
+            posttool::history_store::posttool_history_location,
+            posttool::history_store::posttool_history_set_location,
             posttool::history::posttool_history_preview,
             posttool::history::posttool_history_import,
             posttool::storage::posttool_file_read,
@@ -1380,6 +1388,7 @@ pub fn run() {
             list_sessions,
             list_session_docs,
             read_session_doc,
+            open_session_html,
             list_session_turns,
             rename_session,
             delete_session,

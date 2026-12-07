@@ -29,7 +29,7 @@
 <p align="center">
   <a href="#下载">下载</a>
   ·
-  <a href="#v0131-新能力">新能力</a>
+  <a href="#v0132-新能力">新能力</a>
   ·
   <a href="#能力">能力</a>
   ·
@@ -65,6 +65,16 @@
 本机已经有 `opencode`、`grok`、`kimi`、`claude`、Pi、DeepSeek、Cursor、Codex，但它们散落在各自终端和窗口里：会话难找、代理不一致、开发和审查抢同一条 thread。
 
 **Agent Dock** 把它们收进一个 frameless 深色窗口。客户只装安装包即可运行，不必装 Rust。
+
+---
+
+<a id="v0132-新能力"></a>
+
+## v0.1.32 新能力
+
+- PostTool 可以分批导入 Apifox 和 Postman 的发送历史，支持一并导入请求正文。所有批次读取成功后才会保存。
+- 在「历史 → 存储设置」中可以更换历史目录，已有项目的历史会一起迁移。
+- HTML 文档预览支持切换阅读视图和源码、全屏阅读，也可以一键用浏览器打开。
 
 ---
 
@@ -484,7 +494,7 @@ npm run tauri:dev
 
 **必须在对应系统上打包**，不能从 Windows 打出 `.dmg` / `.AppImage`。产物把界面打进二进制，不再监听开发端口，落到 `release/`。
 
-版本号读 `package.json` 的 `version`。例如 `0.1.31` 会打出 `AgentDock-0.1.31-Setup.exe` 等文件名。
+版本号读 `package.json` 的 `version`。例如 `0.1.32` 会打出 `AgentDock-0.1.32-Setup.exe` 等文件名。
 
 ```bash
 npm run pack          # 当前系统

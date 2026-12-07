@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
+import { isTauri } from '../lib/api'
 import {
   CODE_FONTS,
   CONTENT_FONTS,
@@ -38,6 +39,8 @@ const emit = defineEmits<{
 }>()
 
 const section = ref('appearance')
+const historySettingsOpen = ref(false)
+const PostToolHistoryLocation = defineAsyncComponent(() => import('./PostToolHistoryLocation.vue'))
 const discardOpen = ref(false)
 const sections = [
   { id: 'appearance', label: '外观' },
@@ -405,6 +408,11 @@ defineExpose({ stopSave })
         />
       </label>
       <p class="hint">新建 Grok 会话时使用透明终端主题。此项自动保存，已打开的会话需重开后生效。</p>
+      <p class="section">PostTool</p>
+      <div class="posttool-location-row">
+        <div><strong>发送历史目录</strong><p class="hint">管理本机发送和导入的历史记录。</p></div>
+        <button type="button" class="btn btn-ghost btn-small" :disabled="!isTauri" @click="historySettingsOpen = true">存储设置</button>
+      </div>
       <p class="section">工具路径</p>
       <p class="hint">留空时自动查找已安装的工具。修改路径后点击下方「保存设置」。</p>
       <label class="field">
@@ -460,10 +468,14 @@ defineExpose({ stopSave })
         </template>
       </footer>
     </aside>
+    <PostToolHistoryLocation v-if="historySettingsOpen" @close="historySettingsOpen = false" />
   </div>
 </template>
 
 <style scoped>
+.posttool-location-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--ad-border); border-radius: var(--ad-radius-control); }
+.posttool-location-row strong { font-weight: 600; }
+.posttool-location-row .hint { margin: 4px 0 0; }
 .drawer {
   width: 480px;
   display: flex;

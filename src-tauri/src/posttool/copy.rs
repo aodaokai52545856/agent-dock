@@ -33,7 +33,7 @@ pub struct CopyResult {
     clipboard_error: Option<String>,
 }
 
-fn application_directory(executable: &Path) -> Result<PathBuf, String> {
+pub(super) fn application_directory(executable: &Path) -> Result<PathBuf, String> {
     let parent = executable.parent().ok_or("无法确定软件所在目录")?;
     // On macOS, put tmp next to the .app bundle rather than inside its signed contents.
     if parent.file_name().is_some_and(|n| n == "MacOS") {
@@ -55,7 +55,7 @@ fn application_directory(executable: &Path) -> Result<PathBuf, String> {
     Ok(parent.to_path_buf())
 }
 
-fn visible_path(path: &Path) -> String {
+pub(super) fn visible_path(path: &Path) -> String {
     let value = path.to_string_lossy();
     // Windows APIs may return extended paths; clipboard paths should also work in AI tools/shells.
     #[cfg(windows)]

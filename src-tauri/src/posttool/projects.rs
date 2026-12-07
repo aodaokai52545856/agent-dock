@@ -9,7 +9,7 @@ pub(super) const DEFAULT_ID: &str = "default";
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct PostToolProject {
-    id: String,
+    pub(super) id: String,
     name: String,
 }
 
@@ -27,7 +27,7 @@ fn catalog(base: &Path) -> Result<Connection, String> {
     Ok(db)
 }
 
-fn list(base: &Path) -> Result<Vec<PostToolProject>, String> {
+pub(super) fn list(base: &Path) -> Result<Vec<PostToolProject>, String> {
     let db = catalog(base)?;
     let mut stmt = db
         .prepare("SELECT id,name FROM projects ORDER BY id<>?1, name, id")
@@ -74,7 +74,7 @@ pub(super) fn scope_id(project_id: Option<&str>) -> Result<String, String> {
         .map_err(|_| "项目 ID 无效".into())
 }
 
-fn directory(base: &Path, project_id: Option<&str>) -> Result<PathBuf, String> {
+pub(super) fn directory(base: &Path, project_id: Option<&str>) -> Result<PathBuf, String> {
     let id = scope_id(project_id)?;
     if id == DEFAULT_ID {
         return Ok(base.to_path_buf());

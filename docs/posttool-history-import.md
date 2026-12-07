@@ -3,8 +3,16 @@
 ## 使用入口
 
 1. 在 PostTool 左侧选择或新建目标项目。升级前的请求、集合、草稿、环境和历史都在「默认项目」。
-2. 打开「历史 → 导入历史」，选择 Apifox 或 Postman，点击「读取历史」。默认自动寻找本机桌面数据，也可以指定来源目录。
-3. 按数量核对来源项目或工作区，选择是否带入请求正文，再点击导入。打开列表中的历史即可编辑请求、重发，或保存到集合里的指定文件夹。
+2. 打开「历史 → 导入历史」，或点击左下角「导入」里的「导入发送历史」。选择 Apifox 或 Postman，再点「读取历史」。默认自动寻找本机桌面数据，也可以点「选择来源目录…」。
+3. 来源项目或工作区旁的数字是本次读到的记录数。勾选「同时导入请求正文」后点击「导入」，PostTool 会自动分批读取，全部读取成功后一起保存。打开列表中的历史即可编辑请求、重发，或保存到集合里的指定文件夹。
+
+「导入」里的另外两个入口用于已有的请求定义。「选择本地文件」可直接打开集合、环境或 OpenAPI 文件。「粘贴文本」可输入 cURL、JSON 或 YAML，再点「导入到项目」。
+
+## 历史存在哪里
+
+默认目录是 Dock 可执行文件旁的 `agent_dock/posttool/history/`。例如 Dock 在 `D:\Dock\`，历史就在 `D:\Dock\agent_dock\posttool\history\`。PostTool 自己发送的请求和从其他客户端导入的历史都保存在这里，界面按项目分别显示。
+
+在 PostTool 左侧打开「历史 → 存储设置」，可看到实际目录。也可以从主窗口的「设置 → 终端与工具 → PostTool → 存储设置」打开同一项设置。点「选择目录…」后再点「保存目录」，已有项目的历史会随之迁移。要切回程序旁边，点「恢复默认目录」后保存。导入弹窗里的「选择来源目录…」用于指定 Apifox 或 Postman 的数据位置。
 
 ## 三种工作台如何组织数据
 
@@ -27,7 +35,7 @@ Postman 官方将集合导出用于迁移已保存的请求和环境。History �
 | Apifox 接口目录 | 同一数据库的 `HttpFolders`、`ApiDetail`，以及项目目录树缓存 | 目录通过 `parentId` 形成树，接口通过 `folderId` 归属目录。目录迁移使用项目导出的 OpenAPI 文件，个人历史按来源项目导入 |
 | Postman | Windows 默认 `%APPDATA%/Postman/IndexedDB/file__0.indexeddb.leveldb`，以及 `Partitions/*/IndexedDB/` 下同名库 | 读取 `postman-app.history`，按 `workspace` 归组，通过 `workspace` 表补名称。若有 `history_responses`，按历史 ID 关联响应码和耗时 |
 | Postman 历史 JSON | 可选择包含 `history` 数组的本地历史备份，或包含 `requests` 和 `responses` 数组的历史导出 | 使用历史 ID、发送时间、请求方法、URL 等字段。普通 Collection JSON 走集合导入入口 |
-| PostTool | 原库为 `posttool/posttool.db`，新项目为 `posttool/projects/<UUID>/posttool.db` | 项目各自持有加密密钥。历史详情存入加密载荷。请求名、方法、用于搜索的地址和发送时间可用于列表索引 |
+| PostTool | 发送历史保存于所设历史目录的 `posttool-history.sqlite3`。旧版历史从 `posttool/posttool.db` 和 `posttool/projects/<UUID>/posttool.db` 自动迁移 | 历史按项目保存，详情加密，请求名、方法、用于搜索的地址和发送时间可用于列表索引。集合、草稿和环境继续使用项目数据库 |
 
 客户端内部表结构随版本可能变化。桌面读取器以只读方式复制来源文件，由本机 Chrome、Edge 或 Chromium 在临时副本中查询 IndexedDB。遇到源库正在写入时，程序会提示退出来源客户端后重试。可导入的范围是当前桌面库或所选历史备份中的记录。
 
@@ -37,4 +45,4 @@ Postman 官方将集合导出用于迁移已保存的请求和环境。History �
 
 ## 验证
 
-Apifox 使用本机真实个人历史，向临时 PostTool 项目导入 500 条，复导新增 0 条，并通过生产读取接口核对了加密保存的详情。Postman 在真实 Chromium IndexedDB 中写入两组工作区的合成样本，验证多分区、重复发送、删除记录、请求正文及响应摘要。另有工作台交互测试覆盖项目切换、导入来源选择和打开历史请求。
+Apifox 使用本机真实个人历史，勾选正文后向临时 PostTool 项目导入 500 条，其中 292 条带正文，复导新增 0 条。另用 20,001 条合成记录验证了跨批次导入，并逐字节核对合计超过 38 MiB 的请求正文。Postman 在真实 Chromium IndexedDB 中验证了多分区和响应摘要，也使用超过 16 MiB 的历史 JSON 验证了 10,001 条记录的读取。中途读取失败会撤销本次导入。

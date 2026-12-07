@@ -1,7 +1,7 @@
 use super::{copy_origin, inventory, run_reader, Provider, ORIGIN};
-use crate::posttool::history::postman;
+use crate::posttool::history::read_all;
 
-// Seed a real LevelDB-backed IndexedDB in an empty disposable browser profile.
+// Seed a real LevelDB-backed IndexedDB in a disposable browser profile.
 // Separate committed transactions ensure the reader has to honor a deletion.
 const SEED: &str = r#"
 const database = await new Promise((resolve, reject) => {
@@ -50,9 +50,26 @@ fn imports_postman_from_real_indexeddb() {
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path().join("fixture-profile");
     let script = format!("{SEED}\n{}", include_str!("read_history.js"));
-    let written = run_reader(temp.path(), &profile, Provider::Postman, true, &script).unwrap();
-    assert_eq!(written["history"].as_array().unwrap().len(), 3);
-    assert!(written["history_responses"][0].get("text").is_none());
+    let mut written = 0;
+    run_reader(
+        temp.path(),
+        &profile,
+        Provider::Postman,
+        true,
+        None,
+        &script,
+        &mut |page| {
+            if page.store == "history" {
+                written += page.rows.len();
+            }
+            if page.store == "history_responses" {
+                assert!(page.rows.iter().all(|r| r.get("text").is_none()));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(written, 3);
 
     // The shell profile contains its own origin DB, whereas history lives in
     // one of the app's persistent partitions. Both sources must stay untouched.
@@ -66,7 +83,16 @@ fn imports_postman_from_real_indexeddb() {
         });
     "#;
     let script = format!("{create_shell}\n{}", include_str!("read_history.js"));
-    run_reader(temp.path(), &shell, Provider::Postman, false, &script).unwrap();
+    run_reader(
+        temp.path(),
+        &shell,
+        Provider::Postman,
+        false,
+        None,
+        &script,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
     let desktop = shell.join("Default");
     let active = desktop.join("Partitions/active/IndexedDB");
     copy_origin(&profile.join("Default/IndexedDB").join(ORIGIN), &active).unwrap();
@@ -74,7 +100,7 @@ fn imports_postman_from_real_indexeddb() {
     let shell_before = inventory(&shell_db).unwrap();
     let source = active.join(ORIGIN);
     let before = inventory(&source).unwrap();
-    let batch = postman::read(Some(&desktop), true).unwrap();
+    let batch = read_all(Provider::Postman, Some(&desktop), true).unwrap();
     assert_eq!((batch.rows.len(), batch.skipped), (3, 0));
     let find = |id| batch.rows.iter().find(|row| row.id == id).unwrap();
     let first = find("first");
@@ -90,4 +116,76 @@ fn imports_postman_from_real_indexeddb() {
     assert_eq!(find("other").group, "two");
     assert_eq!(inventory(&source).unwrap(), before);
     assert_eq!(inventory(&shell_db).unwrap(), shell_before);
+}
+
+#[test]
+#[ignore = "uses a local Chromium browser and a temporary large IndexedDB"]
+fn imports_large_apifox_history_across_cursor_and_transport_pages() {
+    use crate::posttool::history::{import, preview};
+    use crate::posttool::history_store;
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let seed = r#"
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open("AppDatabase", 1);
+        open.onupgradeneeded = () => open.result.createObjectStore("RequestHistory", {keyPath: "id"});
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = reject;
+      });
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("RequestHistory", "readwrite", {durability: "strict"});
+        tx.oncomplete = resolve;
+        tx.onabort = reject;
+        const store = tx.objectStore("RequestHistory");
+        for (let id = 0; id <= 20001; id++) {
+          const raw = id < 36 ? "x".repeat((id === 0 ? 3 : 1) * 1024 * 1024) + id : undefined;
+          store.put({id, type: "HTTP", name: "Fixture " + id, projectId: id === 20001 ? 9 : 7,
+            runningAt: 1700000000000 + id, method: "POST", url: "https://example.test/history",
+            result: {request: {body: raw === undefined ? null : {mode: "raw", raw}}}});
+        }
+      });
+      db.close();
+    "#;
+    let script = format!("{seed}\n{}", include_str!("read_history.js"));
+    run_reader(
+        temp.path(),
+        &profile,
+        Provider::Apifox,
+        false,
+        Some("9"),
+        &script,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let source = profile.join("Default/IndexedDB").join(ORIGIN);
+    let counts = preview(Provider::Apifox, Some(&source)).unwrap();
+    assert_eq!(counts.groups.len(), 2);
+    assert_eq!(
+        counts.groups.iter().find(|g| g.id == "7").unwrap().count,
+        20_001
+    );
+    assert_eq!(counts.groups.iter().find(|g| g.id == "9").unwrap().count, 1);
+    let target = temp.path().join("posttool");
+    let store = history_store::Project::default_project(&target);
+    let report = import(store, Provider::Apifox, Some(&source), "7", true).unwrap();
+    assert_eq!(
+        (report.imported, report.skipped, report.duplicates),
+        (20_001, 0, 0)
+    );
+    let db = history_store::database(&target).unwrap();
+    for index in 0..36 {
+        let id: String = db
+            .query_row(
+                "SELECT id FROM documents WHERE name=?1",
+                [format!("Fixture {index}")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let saved = store.get(&id).unwrap();
+        let raw = saved["request"]["body"].as_str().unwrap();
+        let bytes = (if index == 0 { 3 } else { 1 }) * 1024 * 1024;
+        assert_eq!(raw.len(), bytes + index.to_string().len());
+        assert!(raw.as_bytes()[..bytes].iter().all(|&b| b == b'x'));
+        assert_eq!(&raw[bytes..], index.to_string());
+    }
 }

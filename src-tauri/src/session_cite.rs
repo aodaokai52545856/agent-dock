@@ -70,9 +70,31 @@ pub fn read_session_doc(app: &AppHandle, project_id: &str, path: &str) -> Result
     let state = state::load_state(app)?;
     let project = state::find_project(&state, project_id)?;
     if let Some(body) = crate::session_artifacts::read(app, project, path)? { return Ok(body); }
-    let file = Path::new(path.trim());
-    let referenced = !path_allowed(file, project) && crate::session_artifacts::is_referenced(app, project, file)?;
-    read_session_doc_with_reference(project, path, referenced)
+    read_session_doc_with_reference(project, path, |file| crate::session_artifacts::is_referenced(app, project, file))
+}
+
+pub fn open_session_html(app: &AppHandle, project_id: &str, path: &str) -> Result<(), String> {
+    let state = state::load_state(app)?;
+    let project = state::find_project(&state, project_id)?;
+    let url = session_html_url(project, Path::new(path.trim()), |file| {
+        crate::session_artifacts::is_referenced(app, project, file)
+    })?;
+    crate::platform::open_html_in_browser(&url)
+}
+
+fn session_html_url(
+    project: &Project,
+    path: &Path,
+    referenced: impl FnOnce(&Path) -> Result<bool, String>,
+) -> Result<tauri::Url, String> {
+    if !crate::session_artifacts::is_html_document(path) {
+        return Err("请选择 HTML 文件。".into());
+    }
+    let file = checked_document_file(project, path, referenced)?;
+    if !crate::session_artifacts::is_html_document(&file) {
+        return Err("目标文件不是 HTML 文档。".into());
+    }
+    tauri::Url::from_file_path(file).map_err(|_| "无法生成文档的本地文件地址。".into())
 }
 
 pub fn list_session_turns(
@@ -150,31 +172,45 @@ fn list_session_turns_for(
 
 #[cfg(test)]
 fn read_session_doc_for(project: &Project, path: &str) -> Result<SessionDocBody, String> {
-    read_session_doc_with_reference(project, path, false)
+    read_session_doc_with_reference(project, path, |_| Ok(false))
 }
 
-fn read_session_doc_with_reference(project: &Project, path: &str, referenced: bool) -> Result<SessionDocBody, String> {
+fn checked_document_file(
+    project: &Project,
+    path: &Path,
+    referenced: impl FnOnce(&Path) -> Result<bool, String>,
+) -> Result<PathBuf, String> {
+    if path.as_os_str().is_empty() {
+        return Err("文档路径无效".into());
+    }
+    let file = path.canonicalize().map_err(|_| "文档不存在或无法访问")?;
+    if !file.is_file() {
+        return Err("文档不存在或已被删掉".into());
+    }
+    if !path_allowed(&file, project) && !referenced(path)? {
+        return Err("只能读取当前项目、本机会话目录或会话明确引用的文档".into());
+    }
+    Ok(file)
+}
+
+fn read_session_doc_with_reference(
+    project: &Project,
+    path: &str,
+    referenced: impl FnOnce(&Path) -> Result<bool, String>,
+) -> Result<SessionDocBody, String> {
     if let Some((tool_id, session_id)) = parse_summary_ref(path) {
         return read_session_summary(project, tool_id, &session_id);
     }
-    let raw = PathBuf::from(path.trim());
-    if path.trim().is_empty() {
-        return Err("文档路径无效".into());
-    }
-    if !raw.is_file() {
-        return Err("文档不存在或已被删掉".into());
-    }
-    if !referenced && !path_allowed(&raw, project) {
-        return Err("只能读取当前项目、本机会话目录或会话明确引用的文档".into());
-    }
-    let meta = fs::metadata(&raw).map_err(|err| format!("读取文档失败：{err}"))?;
+    let raw = Path::new(path.trim());
+    let file = checked_document_file(project, raw, referenced)?;
+    let meta = fs::metadata(&file).map_err(|err| format!("读取文档失败：{err}"))?;
     if meta.len() > DOC_BYTE_CAP {
         return Err("文档太大，请在编辑器里打开".into());
     }
-    let text = fs::read_to_string(&raw).map_err(|err| format!("读取文档失败：{err}"))?;
+    let text = fs::read_to_string(file).map_err(|err| format!("读取文档失败：{err}"))?;
     Ok(SessionDocBody {
-        title: doc_title(&raw),
-        rel_path: rel_project_path(&raw, &project.path),
+        title: doc_title(raw),
+        rel_path: rel_project_path(raw, &project.path),
         path: raw.to_string_lossy().into_owned(),
         text,
     })
@@ -1232,6 +1268,30 @@ mod tests {
         assert!(titles.contains(&"batgirl-kid-flash-hawkeye"));
         assert!(titles.contains(&"v1"));
         assert!(titles.contains(&"note"));
+    }
+
+    #[test]
+    fn browser_uses_the_authorized_html_file_and_encodes_its_name() {
+        let dir = tempdir().unwrap();
+        let project_root = dir.path().join("project");
+        fs::create_dir(&project_root).unwrap();
+        let project = project(&project_root);
+        let html = project_root.join("报告 #50% & 对比.HtM");
+        // Opening the original in a browser also works above the in-app reading limit.
+        fs::File::create(&html).unwrap().set_len(DOC_BYTE_CAP + 1).unwrap();
+        let url = session_html_url(&project, &html, |_| panic!("local file")).unwrap();
+        assert_eq!(url.scheme(), "file");
+        assert!(url.fragment().is_none());
+        assert_eq!(url.to_file_path().unwrap().canonicalize().unwrap(), html.canonicalize().unwrap());
+
+        let external = dir.path().join("交付文档.html");
+        fs::write(&external, "<p>报告</p>").unwrap();
+        assert!(session_html_url(&project, &external, |_| Ok(false)).is_err());
+        assert!(session_html_url(&project, &external, |path| Ok(path == external)).is_ok());
+        let md = project_root.join("summary.md");
+        fs::write(&md, "text").unwrap();
+        assert!(session_html_url(&project, &md, |_| Ok(true)).is_err());
+        assert!(session_html_url(&project, &project_root.join("missing.html"), |_| Ok(true)).is_err());
     }
 
     #[test]

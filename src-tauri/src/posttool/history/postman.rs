@@ -1,29 +1,23 @@
-use super::{chromium, HistoryBatch, HistoryPair, HistoryRow};
+use super::{chromium, BatchVisitor, HistoryBatch, HistoryPair, HistoryRow, Provider};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 
 const FILE_DB: &str = "file__0.indexeddb.leveldb";
-const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_HISTORY: usize = 10_000;
+#[path = "postman_json.rs"]
+mod json_file;
 
-pub(super) fn read(path: Option<&Path>, include_body: bool) -> Result<HistoryBatch, String> {
+pub(super) fn read(
+    path: Option<&Path>,
+    include_body: bool,
+    group: Option<&str>,
+    visit: &mut BatchVisitor<'_>,
+) -> Result<(), String> {
     if let Some(file) = path.filter(|p| p.is_file()) {
-        let mut bytes = Vec::new();
-        fs::File::open(file)
-            .and_then(|f| f.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes))
-            .map_err(|_| "无法读取 Postman 历史 JSON 文件")?;
-        if bytes.len() as u64 > MAX_JSON_BYTES {
-            return Err("Postman 历史 JSON 超过 16 MiB".into());
-        }
-        let data: Value =
-            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-                .map_err(|_| "请选择有效的 Postman 历史 JSON 文件或桌面数据目录")?;
-        return parse(&data, include_body);
+        return json_file::read(file, include_body, group, visit);
     }
     let roots = match path {
         Some(path) => vec![path.to_owned()],
@@ -39,27 +33,31 @@ pub(super) fn read(path: Option<&Path>, include_body: bool) -> Result<HistoryBat
                 .into(),
         );
     }
-    let mut result = HistoryBatch::default();
     let mut seen = HashSet::new();
     let mut has_history_store = false;
     for db in databases {
-        let data = chromium::read_postman(&db, include_body)?;
-        // An Electron shell may have an IndexedDB profile alongside the
-        // signed-in/offline partitions which actually contain the history.
-        if !data["history"].is_array() {
-            continue;
-        }
-        has_history_store = true;
-        let batch = parse(&data, include_body)?;
-        result.skipped += batch.skipped;
-        for row in batch.rows {
-            if seen.insert((row.group.clone(), row.id.clone())) {
-                if result.rows.len() == MAX_HISTORY {
-                    return Err("Postman 本地历史超过 10,000 条，请单独选择分区".into());
+        let mut metadata = Metadata::default();
+        chromium::read_snapshot(&db, Provider::Postman, include_body, group, &mut |page| {
+            if page.store == "history" {
+                has_history_store = true;
+                let mut batch = HistoryBatch {
+                    rows: Vec::new(),
+                    skipped: page.skipped,
+                };
+                for record in page.rows {
+                    add_request(&mut batch, &record, &metadata, include_body, group);
                 }
-                result.rows.push(row);
+                batch
+                    .rows
+                    .retain(|row| seen.insert((row.group.clone(), row.id.clone())));
+                visit(batch)?;
+            } else {
+                for value in page.rows {
+                    metadata.add(&page.store, value);
+                }
             }
-        }
+            Ok(())
+        })?;
     }
     if !has_history_store {
         return Err(
@@ -67,7 +65,7 @@ pub(super) fn read(path: Option<&Path>, include_body: bool) -> Result<HistoryBat
                 .into(),
         );
     }
-    Ok(result)
+    Ok(())
 }
 
 fn default_roots() -> Vec<PathBuf> {
@@ -112,66 +110,53 @@ fn locate(root: &Path, found: &mut BTreeSet<PathBuf>) -> Result<(), String> {
                 if db.is_dir() {
                     found.insert(db);
                 }
-                if found.len() > 32 {
-                    return Err("Postman 数据分区较多，请单独选择要导入的分区".into());
-                }
             }
         }
     }
     Ok(())
 }
 
-// An IndexedDB dump uses the store names. A common history-only export renames
-// these two stores to requests / responses. V1 collections also have requests.
-fn parse(data: &Value, include_body: bool) -> Result<HistoryBatch, String> {
-    let history_export = data["responses"].is_array()
-        && ![
-            "order",
-            "folders",
-            "item",
-            "info",
-            "collections",
-            "collection",
-        ]
-        .iter()
-        .any(|k| data.get(k).is_some());
-    let requests = data["history"]
-        .as_array()
-        .or_else(|| {
-            history_export
-                .then(|| data["requests"].as_array())
-                .flatten()
-        })
-        .ok_or("未识别 Postman 发送历史。集合 JSON 请通过「导入集合」打开。")?;
-    let responses: HashMap<_, _> = data
-        .get("history_responses")
-        .or_else(|| data.get("responses"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|r| Some((identifier(&r["history"])?, r)))
-        .collect();
-    let workspaces: HashMap<_, _> = data["workspace"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|w| Some((identifier(&w["id"])?, w["name"].as_str()?)))
-        .collect();
-    if requests.len() > MAX_HISTORY {
-        return Err("单次最多导入 10,000 条 Postman 历史".into());
-    }
-    let mut batch = HistoryBatch::default();
-    batch.skipped = data["skipped"]
-        .as_u64()
-        .unwrap_or_default()
-        .min(MAX_HISTORY as u64) as usize;
-    for record in requests {
-        match parse_row(record, &responses, &workspaces, include_body) {
-            Some(row) => batch.rows.push(row),
-            None => batch.skipped += 1,
+#[derive(Default)]
+struct Metadata {
+    responses: HashMap<String, Value>,
+    workspaces: HashMap<String, String>,
+}
+
+impl Metadata {
+    fn add(&mut self, store: &str, mut value: Value) {
+        if store == "workspace" {
+            if let (Some(id), Some(name)) = (identifier(&value["id"]), value["name"].as_str()) {
+                self.workspaces.insert(id, name.to_owned());
+            }
+        } else if let Some(id) = identifier(&value["history"]) {
+            if let Some(fields) = value.as_object_mut() {
+                fields.retain(|k, _| {
+                    matches!(
+                        k.as_str(),
+                        "responseCode" | "code" | "responseTime" | "time"
+                    )
+                });
+                self.responses.insert(id, value);
+            }
         }
     }
-    Ok(batch)
+}
+
+fn add_request(
+    batch: &mut HistoryBatch,
+    record: &Value,
+    metadata: &Metadata,
+    include_body: bool,
+    group: Option<&str>,
+) {
+    let workspace = identifier(&record["workspace"]).unwrap_or_else(|| "local".into());
+    if group.is_some_and(|g| g != workspace) {
+        return;
+    }
+    match parse_row(record, metadata, workspace, include_body) {
+        Some(row) => batch.rows.push(row),
+        None => batch.skipped += 1,
+    }
 }
 
 fn identifier(value: &Value) -> Option<String> {
@@ -256,8 +241,8 @@ fn headers(request: &Value) -> Option<Vec<HistoryPair>> {
 
 fn parse_row(
     record: &Value,
-    responses: &HashMap<String, &Value>,
-    workspaces: &HashMap<String, &str>,
+    metadata: &Metadata,
+    group: String,
     include_body: bool,
 ) -> Option<HistoryRow> {
     let id = identifier(&record["id"])?;
@@ -286,10 +271,10 @@ fn parse_row(
         return None;
     }
     let sent_at = timestamp(&record["createdAt"]).or_else(|| timestamp(&record["timestamp"]))?;
-    let group = identifier(&record["workspace"]).unwrap_or_else(|| "local".into());
-    let group_name = workspaces
+    let group_name = metadata
+        .workspaces
         .get(&group)
-        .copied()
+        .map(String::as_str)
         .or_else(|| record["workspace"]["name"].as_str())
         .unwrap_or(if group == "local" {
             "Postman 本地工作区"
@@ -297,7 +282,7 @@ fn parse_row(
             &group
         })
         .to_owned();
-    let response = responses.get(&id).copied().unwrap_or(&record["response"]);
+    let response = metadata.responses.get(&id).unwrap_or(&record["response"]);
     let status = [
         &response["responseCode"],
         &response["code"],
@@ -372,9 +357,6 @@ fn fill_body(request: &Value, row: &mut HistoryRow) -> Option<()> {
                 .or_else(|| spec["raw"].as_str())
                 .or_else(|| data.as_str());
             if let Some(raw) = raw.filter(|s| !s.is_empty() || mode == "raw") {
-                if raw.len() > 2 * 1024 * 1024 {
-                    return None;
-                }
                 let media = request["rawModeDataType"]
                     .as_str()
                     .or_else(|| spec["options"]["raw"]["language"].as_str())
@@ -408,6 +390,13 @@ fn fill_body(request: &Value, row: &mut HistoryRow) -> Option<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn parse(data: &Value, body: bool) -> Result<HistoryBatch, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.json");
+        fs::write(&file, serde_json::to_vec(data).unwrap()).unwrap();
+        super::super::read_all(Provider::Postman, Some(&file), body)
+    }
 
     fn sent() -> Value {
         json!({
@@ -464,13 +453,13 @@ mod tests {
             "responses":[]
         });
         fs::write(&file, serde_json::to_vec(&source).unwrap()).unwrap();
-        let batch = read(Some(&file), true).unwrap();
+        let batch = super::super::read_all(Provider::Postman, Some(&file), true).unwrap();
         assert_eq!((batch.rows.len(), batch.skipped), (1, 2));
         let row = &batch.rows[0];
         assert_eq!(row.sent_at, 1704067200000);
         assert_eq!(row.fields[0].value, "b");
         assert_eq!(row.params[0].value, "1");
-        let batch = read(Some(&file), false).unwrap();
+        let batch = super::super::read_all(Provider::Postman, Some(&file), false).unwrap();
         assert_eq!(batch.rows[0].body_mode, "none");
         assert!(batch.rows[0].body.is_empty() && batch.rows[0].fields.is_empty());
     }
@@ -484,12 +473,53 @@ mod tests {
         )
         .is_err());
         assert!(parse(&json!({"requests":[sent()]}), false).is_err());
+        let legacy =
+            json!({"history":{}, "requests":[sent()], "responses":[], "workspace":"local"});
+        assert_eq!(parse(&legacy, false).unwrap().rows.len(), 1);
         let mut file_upload = sent();
         file_upload["dataMode"] = json!("params");
         file_upload["data"] = json!([{"key":"upload","type":"file","value":"example.dat"}]);
         let source = json!({"history":[file_upload]});
         assert_eq!(parse(&source, true).unwrap().skipped, 1);
         assert_eq!(parse(&source, false).unwrap().rows.len(), 1);
+    }
+
+    #[test]
+    fn streams_large_json_backups_with_metadata_after_the_requests() {
+        use std::io::{BufWriter, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.json");
+        let mut out = BufWriter::new(fs::File::create(&file).unwrap());
+        out.write_all(b"\xef\xbb\xbf{\"history\":[").unwrap();
+        let body_bytes = 17 * 1024 * 1024;
+        for i in 0..10_001 {
+            let mut record = sent();
+            record["id"] = json!(i);
+            if i == 0 {
+                record["data"] = Value::String("x".repeat(body_bytes));
+            } else {
+                out.write_all(b",").unwrap();
+            }
+            serde_json::to_writer(&mut out, &record).unwrap();
+        }
+        out.write_all(br#"],"workspace":[{"id":"work-1","name":"Late name"}],"history_responses":[{"history":0,"code":201}]}"#).unwrap();
+        drop(out);
+        let mut count = 0;
+        read(Some(&file), true, Some("work-1"), &mut |batch| {
+            assert_eq!(batch.skipped, 0);
+            for row in batch.rows {
+                assert_eq!(row.group_name, "Late name");
+                if count == 0 {
+                    assert_eq!(row.status, Some(201));
+                    assert_eq!(row.body.len(), body_bytes);
+                }
+                count += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(count, 10_001);
     }
 
     #[test]

@@ -4,7 +4,8 @@ async page => {
   page.on('pageerror', error => errors.push(error.message))
   await page.setViewportSize({ width: 1600, height: 1000 })
   await page.route('**/document-reader-smoke', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta charset="utf-8"></head><body><div id="app"></div></body></html>' }))
-  await page.goto('http://127.0.0.1:1421/document-reader-smoke')
+  const base = /^https?:/.test(page.url()) ? await page.evaluate(() => location.origin) : 'http://127.0.0.1:1421'
+  await page.goto(base + '/document-reader-smoke')
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.evaluate(async () => {
     const source = await (await fetch('/src/components/MarkdownPreviewDialog.vue')).text()
@@ -55,7 +56,7 @@ async page => {
       '## 6. 错误回退', '', '```mermaid', 'flowchart TD', ' A[broken', '```'
     ].join('\n')
     window.__readerFixture = { text, failed: false, empty: false, delay: 0, calls: 0 }
-    window.__TAURI_INTERNALS__ = { invoke: async command => {
+    window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
       const f = window.__readerFixture
       if (command === 'read_session_doc') {
         f.calls++
@@ -63,6 +64,8 @@ async page => {
         if (f.failed) throw new Error('文档暂时无法读取')
         return { path: 'fixture.md', title: '业务概念与运行时', relPath: null, text: f.empty ? '' : f.text }
       }
+      if (command === 'clipboard_write') { f.copied = args.text; return }
+      if (command === 'pty_write') { f.cited = args.data; return }
       throw new Error(`Unexpected command: ${command}`)
     } }
     const { createApp, h, ref } = await import(vueUrl)
@@ -71,7 +74,8 @@ async page => {
     await import('/src/styles/global.css')
     const open = ref(true)
     window.__readerOpen = open
-    createApp({ render: () => h(Reader, { open: open.value, projectId: 'fixture', toolId: 'omp', sessionTitle: '业务概念', doc: { path: 'fixture.md', title: '第 2 轮 · 业务概念在现有流程中的生效机制与代码追踪', kind: 'summary', round: 2, updatedAt: Date.now() }, onClose: () => { open.value = false } }) }).directive('modal', modal).mount('#app')
+    const updatedAt = new Date(2026, 10, 24, 11, 21, 59).getTime()
+    createApp({ render: () => h(Reader, { open: open.value, projectId: 'fixture', toolId: 'omp', sessionTitle: '业务概念', doc: { path: 'fixture.md', title: window.__readerFixture.title || '第 2 轮 · 业务概念在现有流程中的生效机制与代码追踪', kind: 'summary', round: 2, updatedAt }, onClose: () => { open.value = false } }) }).directive('modal', modal).mount('#app')
   })
   const assert = (condition, message) => { if (!condition) throw new Error(message) }
   const dialog = page.getByRole('dialog', { name: '文档阅读', exact: true })
@@ -163,6 +167,52 @@ async page => {
   await dialog.getByRole('status').waitFor()
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'hidden' })
+  const shortText = 'Hi! How can I help you today?'
+  await page.evaluate(async text => {
+    Object.assign(window.__readerFixture, { text, title: '第 2 轮 · hi', delay: 0 })
+    const { store } = await import('/src/lib/store.ts')
+    store.activePtyId = 'test-terminal'
+    window.__readerOpen.value = true
+  }, shortText)
+  await dialog.locator('.md p').getByText(shortText, { exact: true }).waitFor()
+  const noteSize = await dialog.boundingBox()
+  assert(noteSize.width <= 680 && noteSize.height < 220, 'One-line summary opened at the long-document size')
+  await dialog.screenshot({ path: '.playwright-cli/summary-short-reading.png' })
+  const rawTab = dialog.getByRole('tab', { name: 'Markdown 原文' })
+  const tabX = (await rawTab.boundingBox()).x
+  await dialog.getByRole('tab', { name: '阅读', exact: true }).focus()
+  await page.keyboard.press('ArrowRight')
+  assert(await rawTab.getAttribute('aria-selected') === 'true', 'Keyboard could not switch reading modes')
+  assert(Math.abs((await rawTab.boundingBox()).x - tabX) < 1, 'Mode switch moved the tabs')
+  await rawTab.click()
+  assert((await dialog.boundingBox()).height < 240, 'Short source has an empty full-size viewport')
+  assert(await dialog.locator('.source').textContent() === shortText, 'Short source was changed')
+  await dialog.screenshot({ path: '.playwright-cli/summary-short-source.png' })
+  const beforeDrag = await dialog.boundingBox()
+  const edge = await dialog.locator('.grip.e').boundingBox()
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(edge.x + edge.width / 2 + 32, edge.y + edge.height / 2)
+  await page.mouse.up()
+  const afterDrag = await dialog.boundingBox()
+  assert(Math.abs(afterDrag.width - beforeDrag.width - 32) <= 2 && Math.abs(afterDrag.height - beforeDrag.height) <= 2, 'Resizing jumped to the old fixed window size')
+  await dialog.getByRole('button', { name: '全屏阅读' }).click()
+  assert((await dialog.boundingBox()).height > 950, 'Short note did not maximize')
+  await dialog.getByRole('button', { name: '还原' }).click()
+  assert(Math.abs((await dialog.boundingBox()).height - afterDrag.height) <= 2, 'Restoring lost the note size')
+  await dialog.getByRole('button', { name: '复制', exact: true }).click()
+  assert(await page.evaluate(() => window.__readerFixture.copied) === shortText, 'Copy did not use the original text')
+  await dialog.getByRole('button', { name: '引用到当前终端' }).click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert((await page.evaluate(() => window.__readerFixture.cited)).includes(shortText), 'Terminal citation lost the summary')
+  await page.evaluate(() => {
+    Object.assign(window.__readerFixture, { text: '这段总结有多行正文，供阅读时逐段查看。\n\n'.repeat(90), title: '第 3 轮 · 项目进展' })
+    window.__readerOpen.value = true
+  })
+  await dialog.locator('.md p').first().waitFor()
+  assert(await dialog.getAttribute('data-layout') === 'prose', 'Long prose fell back to the brief layout')
+  assert(await dialog.locator('.reading-scroll').evaluate(el => el.scrollHeight > el.clientHeight), 'Long prose cannot scroll')
+  assert((await dialog.locator('.md').boundingBox()).width < 950, 'Long prose lost its readable line length')
   if (errors.length) throw new Error(errors.join('\n'))
-  return { ok: true, themes: ['dark', 'light'], viewportCases: 8, diagramControls: true, tableLayout: true, sourcePreserved: true, errorAndEmptyStates: true }
+  return { ok: true, themes: ['dark', 'light'], viewportCases: 8, briefSize: noteSize, diagramControls: true, tableLayout: true, sourcePreserved: true, errorAndEmptyStates: true }
 }

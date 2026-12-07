@@ -1,5 +1,6 @@
 use super::Provider;
 use crate::{platform, secret_box};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -12,14 +13,13 @@ use std::{
 };
 
 const ORIGIN: &str = "file__0.indexeddb.leveldb";
-const RESULT_LIMIT: usize = 34 * 1024 * 1024;
 static READER: Mutex<()> = Mutex::new(());
 
-pub(super) fn read_apifox(dir: &Path, body: bool) -> Result<Value, String> {
-    read_snapshot(dir, Provider::Apifox, body)
-}
-pub(super) fn read_postman(dir: &Path, body: bool) -> Result<Value, String> {
-    read_snapshot(dir, Provider::Postman, body)
+#[derive(Deserialize)]
+pub(super) struct Page {
+    pub store: String,
+    pub rows: Vec<Value>,
+    pub skipped: usize,
 }
 
 fn browser() -> Result<PathBuf, String> {
@@ -78,7 +78,6 @@ fn inventory(dir: &Path) -> Result<Inventory, String> {
         pending.push((blob, true));
     }
     let mut files = Inventory::new();
-    let mut size = 0u64;
     let busy = |_| "读取 IndexedDB 快照失败，请退出来源客户端后重试。".to_string();
     while let Some((directory, blobs)) = pending.pop() {
         if linked(&fs::symlink_metadata(&directory).map_err(busy)?) {
@@ -108,10 +107,6 @@ fn inventory(dir: &Path) -> Result<Inventory, String> {
             if meta.is_file()
                 && (blobs || table || name == "CURRENT" || name.starts_with("MANIFEST-"))
             {
-                size = size.saturating_add(meta.len());
-                if size > 1024 * 1024 * 1024 || files.len() >= 30_000 {
-                    return Err("IndexedDB 快照超过 1 GiB 或 30,000 个文件。".into());
-                }
                 files.insert(
                     path.strip_prefix(parent)
                         .map_err(|_| "IndexedDB 路径无效")?
@@ -136,7 +131,10 @@ fn copy_origin(dir: &Path, to: &Path) -> Result<(), String> {
         let target = to.join(relative);
         fs::create_dir_all(target.parent().unwrap()).map_err(super::super::err)?;
         let mut output = fs::File::create(target).map_err(super::super::err)?;
-        if io::copy(&mut (&mut input).take(len + 1), &mut output).map_err(|_| changed)? != len {
+        if io::copy(&mut (&mut input).take(len.saturating_add(1)), &mut output)
+            .map_err(super::super::err)?
+            != len
+        {
             return Err(changed.into());
         }
     }
@@ -146,19 +144,25 @@ fn copy_origin(dir: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn receive(stderr: impl Read, marker: &str, key: &[u8; 32]) -> Result<Value, String> {
+fn receive(
+    frames: mpsc::Receiver<String>,
+    key: &[u8; 32],
+    visit: &mut dyn FnMut(Page) -> Result<(), String>,
+) -> Result<(), String> {
     let bad = "浏览器返回的历史快照不完整。";
     let mut cipher = Vec::new();
-    let mut index = 0;
-    for line in BufReader::new(stderr).lines() {
-        let line = line.map_err(|_| bad)?;
-        let Some((_, tail)) = line.split_once(marker) else {
-            continue;
-        };
-        let frame = tail.split('"').next().unwrap_or("");
+    // A progressing import can take arbitrarily long. Only a stalled reader times out.
+    for index in 0u64.. {
+        let frame = frames
+            .recv_timeout(Duration::from_secs(60))
+            .map_err(|e| match e {
+                mpsc::RecvTimeoutError::Timeout => {
+                    "历史读取器长时间没有响应，请退出来源客户端后重试。"
+                }
+                mpsc::RecvTimeoutError::Disconnected => bad,
+            })?;
         if let Some(error) = frame.strip_prefix("error:") {
             return Err(match error {
-                "size" => "历史快照超过单次读取上限，可关闭请求正文后重试。",
                 "format" => "所选数据库没有该客户端的发送历史表。",
                 _ => "读取历史对象失败，请检查客户端版本或退出来源客户端后重试。",
             }
@@ -166,18 +170,25 @@ fn receive(stderr: impl Read, marker: &str, key: &[u8; 32]) -> Result<Value, Str
         }
         let mut parts = frame.splitn(3, ':');
         let kind = parts.next();
-        if parts.next().and_then(|n| n.parse::<usize>().ok()) != Some(index) {
+        if parts.next().and_then(|n| n.parse::<u64>().ok()) != Some(index) {
             return Err(bad.into());
         }
         let chunk = secret_box::decode(parts.next().ok_or(bad)?).map_err(|_| bad)?;
         match kind {
-            Some("data") if chunk.len() <= 2048 && cipher.len() + chunk.len() <= RESULT_LIMIT => {
+            Some("data") if !chunk.is_empty() && chunk.len() <= 2048 => {
                 cipher.extend_from_slice(&chunk);
-                index += 1;
             }
-            Some("end") => {
+            Some("page" | "end") if chunk.len() == 12 => {
                 let plain = secret_box::open(key, &chunk, &cipher).map_err(|_| bad)?;
-                return serde_json::from_slice(&plain).map_err(|_| bad.into());
+                if kind == Some("end") {
+                    return if plain == b"null" {
+                        Ok(())
+                    } else {
+                        Err(bad.into())
+                    };
+                }
+                cipher.clear();
+                visit(serde_json::from_slice(&plain).map_err(|_| bad)?)?;
             }
             _ => return Err(bad.into()),
         }
@@ -190,11 +201,15 @@ fn run_reader(
     profile: &Path,
     provider: Provider,
     body: bool,
+    group: Option<&str>,
     reader: &str,
-) -> Result<Value, String> {
+    visit: &mut dyn FnMut(Page) -> Result<(), String>,
+) -> Result<(), String> {
     let key = secret_box::random_master()?;
     let marker = format!("PTH-{}:", uuid::Uuid::new_v4());
-    let config = json!({"provider":provider.name(), "includeBody":body, "marker":marker, "key":secret_box::encode(&key)});
+    // Group IDs are source data. Escape '<' before embedding JSON in the script element.
+    let config = json!({"provider":provider.name(), "includeBody":body, "group":group, "marker":marker, "key":secret_box::encode(&key)})
+        .to_string().replace('<', "\\u003c");
     let projection = match provider {
         Provider::Postman => include_str!("postman_projection.js"),
         Provider::Apifox => include_str!("apifox_projection.js"),
@@ -204,7 +219,7 @@ fn run_reader(
 {projection}
 {reader}
 const config = {config};
-publishHistory(config).catch(e => console.info(config.marker + "error:" + (["format","size"].includes(e.message) ? e.message : "read")))
+publishHistory(config).catch(e => console.info(config.marker + "error:" + (e.message === "format" ? "format" : "read")))
   .finally(() => setTimeout(() => window.close(), 100));
 </script>"#
     );
@@ -237,19 +252,30 @@ publishHistory(config).catch(e => console.info(config.marker + "error:" + (["for
         .spawn()
         .map_err(|_| "无法启动本地历史读取器")?;
     let stderr = child.stderr.take().unwrap();
-    let (send, recv) = mpsc::channel();
+    let (send, recv) = mpsc::sync_channel(32);
     std::thread::spawn(move || {
-        let _ = send.send(receive(stderr, &marker, &key));
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some((_, tail)) = line.split_once(&marker) {
+                let frame = tail.split('"').next().unwrap_or("");
+                if send.send(frame.to_owned()).is_err() {
+                    break;
+                }
+            }
+        }
     });
-    let result = recv
-        .recv_timeout(Duration::from_secs(60))
-        .map_err(|_| "读取历史超时，请退出来源客户端后重试。");
+    let result = receive(recv, &key, visit);
     let _ = child.kill();
     let _ = child.wait();
-    result?
+    result
 }
 
-fn read_snapshot(dir: &Path, provider: Provider, body: bool) -> Result<Value, String> {
+pub(super) fn read_snapshot(
+    dir: &Path,
+    provider: Provider,
+    body: bool,
+    group: Option<&str>,
+    visit: &mut dyn FnMut(Page) -> Result<(), String>,
+) -> Result<(), String> {
     let _guard = READER.lock().map_err(|_| "历史读取器暂不可用")?;
     let mut builder = tempfile::Builder::new();
     builder.prefix("posttool-history-");
@@ -266,10 +292,54 @@ fn read_snapshot(dir: &Path, provider: Provider, body: bool) -> Result<Value, St
         &profile,
         provider,
         body,
+        group,
         include_str!("read_history.js"),
+        visit,
     )
 }
 
 #[cfg(test)]
-#[path = "postman_indexeddb_test.rs"]
-mod postman_indexeddb_test;
+#[path = "indexeddb_test.rs"]
+mod indexeddb_test;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_requires_an_unbroken_sequence_and_an_authenticated_end() {
+        let key = secret_box::random_master().unwrap();
+        let frames_for = |plain: &[u8], kind: &str, n: usize| {
+            let (nonce, bytes) = secret_box::seal(&key, plain).unwrap();
+            [
+                format!("data:{n}:{}", secret_box::encode(&bytes)),
+                format!("{kind}:{}:{}", n + 1, secret_box::encode(&nonce)),
+            ]
+        };
+        let page = frames_for(br#"{"store":"history","rows":[],"skipped":0}"#, "page", 0);
+        let finish = frames_for(b"null", "end", 2);
+        let run = |frames: Vec<String>| {
+            let (tx, rx) = mpsc::channel();
+            for frame in frames {
+                tx.send(frame).unwrap();
+            }
+            drop(tx);
+            let mut pages = 0;
+            let result = receive(rx, &key, &mut |_| {
+                pages += 1;
+                Ok(())
+            });
+            (result.is_ok(), pages)
+        };
+        assert_eq!(run([page.clone(), finish].concat()), (true, 1));
+        assert_eq!(run(page.to_vec()), (false, 1));
+        assert_eq!(
+            run([page.clone(), frames_for(b"null", "end", 4)].concat()),
+            (false, 1)
+        );
+        assert_eq!(
+            run([page, frames_for(b"{}", "end", 2)].concat()),
+            (false, 1)
+        );
+    }
+}

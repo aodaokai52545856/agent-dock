@@ -2,6 +2,7 @@
 pub mod copy;
 pub mod grpc;
 pub mod history;
+pub mod history_store;
 pub mod oauth;
 pub mod projects;
 pub mod storage;

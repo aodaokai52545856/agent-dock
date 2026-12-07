@@ -1,5 +1,12 @@
 // Runs against a private copy of the IndexedDB profile. Return only the fields
 // used by the importer; history_responses can contain very large response bodies.
+function postmanGroup(workspace) {
+  const id = workspace?.id ?? workspace;
+  if (typeof id === "string" && id && new TextEncoder().encode(id).length <= 512) return id;
+  if (typeof id === "number" && Number.isFinite(id)) return String(id);
+  return "local";
+}
+
 function projectPostman(store, record, includeBody) {
   const scalar = value =>
     typeof value === "string" || (typeof value === "number" && Number.isFinite(value))
@@ -29,7 +36,7 @@ function projectPostman(store, record, includeBody) {
   const req = record.request && typeof record.request === "object" ? record.request : record;
   const result = {
     id: ref(record.id),
-    workspace: ref(record.workspace),
+    workspace: postmanGroup(record.workspace),
     name: scalar(record.name) ?? scalar(req.name),
     createdAt: time(record.createdAt),
     timestamp: time(record.timestamp),

@@ -15,11 +15,16 @@ function dropOrphans(id: string) {
   document.getElementById(`d${id}`)?.remove()
 }
 
-async function ensureTheme(theme: MermaidTheme, fontFamily: string) {
+async function ensureTheme(theme: MermaidTheme, style: CSSStyleDeclaration) {
   const { default: mermaid } = await loadMermaid()
+  const fontFamily = style.fontFamily || 'sans-serif'
   const key = `${theme}:${fontFamily}`
   if (appliedTheme === key) return mermaid
-  const dark = theme === 'dark'
+  const ink = style.getPropertyValue('--doc-ink').trim()
+  const muted = style.getPropertyValue('--doc-muted').trim()
+  const accent = style.getPropertyValue('--doc-accent').trim()
+  const fill = style.getPropertyValue('--doc-head').trim()
+  const background = style.getPropertyValue('--doc-inset').trim()
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
@@ -38,28 +43,28 @@ async function ensureTheme(theme: MermaidTheme, fontFamily: string) {
     },
     sequence: { useMaxWidth: false, actorMargin: 32, messageMargin: 24 },
     themeVariables: {
-      darkMode: dark,
+      darkMode: theme === 'dark',
       background: 'transparent',
       fontSize: '14px',
-      primaryColor: dark ? '#203d55' : '#e8f3ff',
-      primaryTextColor: dark ? '#e4edf5' : '#1f2937',
-      primaryBorderColor: dark ? '#6daee8' : '#397bb7',
-      lineColor: dark ? '#a4b6c8' : '#60758a',
-      secondaryColor: dark ? '#203f39' : '#e8f5ef',
-      secondaryTextColor: dark ? '#e4edf5' : '#1f2937',
-      secondaryBorderColor: dark ? '#6cc7ae' : '#24866d',
-      tertiaryColor: dark ? '#443a27' : '#fff4dc',
-      tertiaryTextColor: dark ? '#e4edf5' : '#1f2937',
-      tertiaryBorderColor: dark ? '#e4bc72' : '#a77923',
-      nodeTextColor: dark ? '#e4edf5' : '#1f2937',
-      edgeLabelBackground: dark ? '#191f26' : '#f5f7fa',
-      clusterBkg: dark ? '#1c2834' : '#f1f6fc',
-      clusterBorder: dark ? '#51677d' : '#b7c9dc',
-      actorBkg: dark ? '#203d55' : '#e8f3ff',
-      actorBorder: dark ? '#6daee8' : '#397bb7',
-      actorTextColor: dark ? '#e4edf5' : '#1f2937',
-      signalColor: dark ? '#a4b6c8' : '#60758a',
-      signalTextColor: dark ? '#e4edf5' : '#1f2937'
+      primaryColor: fill,
+      primaryTextColor: ink,
+      primaryBorderColor: accent,
+      lineColor: muted,
+      secondaryColor: background,
+      secondaryTextColor: ink,
+      secondaryBorderColor: muted,
+      tertiaryColor: style.getPropertyValue('--doc-bg').trim(),
+      tertiaryTextColor: ink,
+      tertiaryBorderColor: muted,
+      nodeTextColor: ink,
+      edgeLabelBackground: background,
+      clusterBkg: background,
+      clusterBorder: style.getPropertyValue('--doc-line').trim(),
+      actorBkg: fill,
+      actorBorder: accent,
+      actorTextColor: ink,
+      signalColor: muted,
+      signalTextColor: ink
     }
   })
   appliedTheme = key
@@ -85,8 +90,7 @@ export async function paintMermaidDiagrams(root: HTMLElement, theme: MermaidThem
     disposed = true
     disposers.forEach(dispose => dispose())
   })
-  const fontFamily = getComputedStyle(root).fontFamily || 'sans-serif'
-  const mermaid = await ensureTheme(theme, fontFamily)
+  const mermaid = await ensureTheme(theme, getComputedStyle(root))
   const batch = ++paintSeq
   for (const [index, node] of nodes.entries()) {
     if (disposed) return

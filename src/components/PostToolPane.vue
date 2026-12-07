@@ -21,7 +21,6 @@ import {
   formatBytes,
   freshRequest,
   historyRequest,
-  importCurl,
   METHODS,
   newTab,
   normalizeRequest,
@@ -36,7 +35,7 @@ import {
   type RequestDoc,
   type Tab,
 } from "../lib/posttool/model";
-import { importData, exportCollection } from "../lib/posttool/transfer";
+import { exportCollection } from "../lib/posttool/transfer";
 import { runScripts, type ScriptResult } from "../lib/posttool/scripts";
 import { iterationData } from "../lib/posttool/runner";
 import {
@@ -58,6 +57,15 @@ const savingRequest = ref(false);
 const streamRunning = ref(false);
 const workbench = ref<HTMLElement>();
 const workbenchWidth = ref(window.innerWidth);
+const compactNavigation = computed(() => workbenchWidth.value <= 700);
+const navigationOpen = ref(false);
+const navToggle = ref<HTMLButtonElement>();
+const navClose = ref<HTMLButtonElement>();
+async function toggleNavigation(open: boolean) {
+  navigationOpen.value = open;
+  await nextTick();
+  (open ? navClose.value : navToggle.value)?.focus();
+}
 const preferredSidebarWidth = ref(
   (() => {
     try {
@@ -166,8 +174,12 @@ const PostToolStream = defineAsyncComponent(
   () => import("./PostToolStream.vue"),
 );
 const PostToolOAuth = defineAsyncComponent(() => import("./PostToolOAuth.vue"));
-const PostToolHistoryImport = defineAsyncComponent(() => import("./PostToolHistoryImport.vue"));
-const historyImportOpen = ref(false);
+const PostToolImportDialog = defineAsyncComponent(() => import("./PostToolImportDialog.vue"));
+const PostToolHistoryLocation = defineAsyncComponent(() => import("./PostToolHistoryLocation.vue"));
+const importStart = ref<"sources" | "history" | null>(null);
+const historySettingsOpen = ref(false);
+const projectName = computed(() => props.projects.find(p => p.id === props.projectId)?.name ?? "当前项目");
+const importText = ref("");
 const PostToolCollection = defineAsyncComponent(
   () => import("./PostToolCollection.vue"),
 );
@@ -302,12 +314,11 @@ function toggleAllEntries() {
     : new Set(entries.value.map((entry) => entry.id));
 }
 const modal = ref<
-    "none" | "name" | "confirm" | "environment" | "import" | "export" | "runner"
+    "none" | "name" | "confirm" | "environment" | "export" | "runner"
   >("none"),
   modalTitle = ref(""),
   nameValue = ref(""),
   modalError = ref(""),
-  importText = ref(""),
   transferBusy = ref(false);
 const editEnv = ref<Environment>({ name: "新环境", values: [] }),
   editEnvId = ref(""),
@@ -349,7 +360,7 @@ const decoders = new Map<string, TextDecoder>();
 const busyCount = computed(() => tabs.value.filter((t) => t.running).length);
 const projectBusy = computed(() =>
   !api.desktop || switchingProject.value || savingRequest.value || busyCount.value > 0 || streamRunning.value ||
-  copyBusy.value || runner.value.running || transferBusy.value,
+  copyBusy.value || runner.value.running || transferBusy.value || !!importStart.value || historySettingsOpen.value,
 );
 const bodyText = computed(() => {
   const text = current.value.preview;
@@ -435,7 +446,7 @@ async function copyRequests(batch = false, target?: Entry) {
     } else {
       for (const [index, entry] of records.entries()) {
         copyProgress.value = `正在整理 ${index + 1}/${records.length}…`;
-        const payload = await store.get<unknown>(entry.id);
+        const payload = await store.get<unknown>(entry.id, entry.kind);
         if (entry.kind === "history") {
           const history = payload as { request: unknown; responseId?: string };
           const owner = history.responseId
@@ -576,6 +587,7 @@ function addTab(request?: RequestDoc, saved = "", draftKey?: string) {
   if (draftKey) tab.key = draftKey;
   tabs.value.push(tab);
   selected.value = tab.key;
+  navigationOpen.value = false;
 }
 async function closeTab(tab: Tab) {
   if (copyBusy.value) return;
@@ -590,7 +602,7 @@ async function closeTab(tab: Tab) {
     if (!tabs.value.length) tabs.value = [blankTab()];
     if (selected.value === tab.key) selected.value = tabs.value[0]!.key;
     await draftWrite.catch(() => {});
-    await store.remove(tab.key);
+    await store.remove(tab.key, "draft");
   };
   if (tab.running || dirty(tab))
     confirm(
@@ -634,7 +646,7 @@ async function refreshStructure() {
   if (folder.value && !parentOptions.value.some((p) => p.id === folder.value)) enterFolder();
   if (g.items[0]) {
     globalsId = g.items[0].id;
-    globals.value = (await store.get<Environment>(g.items[0].id)).values;
+    globals.value = (await store.get<Environment>(g.items[0].id, "globals")).values;
   }
 }
 async function loadEntry(entry: Entry) {
@@ -642,9 +654,10 @@ async function loadEntry(entry: Entry) {
     const openDraft = entry.kind === "draft" && tabs.value.find((t) => t.key === entry.id);
     if (openDraft) {
       selected.value = openDraft.key;
+      navigationOpen.value = false;
       return;
     }
-    const payload = await store.get<unknown>(entry.id);
+    const payload = await store.get<unknown>(entry.id, entry.kind);
     const history = entry.kind === "history" ? payload as {
       request: unknown; source?: string; sourceGroupName?: string; status?: number; elapsedMs?: number;
     } : null;
@@ -653,6 +666,7 @@ async function loadEntry(entry: Entry) {
     const existing = tabs.value.find((t) => t.request.id === request.id);
     if (existing) {
       selected.value = existing.key;
+      navigationOpen.value = false;
       return;
     }
     addTab(request, entry.kind === "request" ? JSON.stringify(request) : "", entry.kind === "draft" ? entry.id : undefined);
@@ -681,7 +695,7 @@ async function saveRequest() {
       });
       tab.saved = JSON.stringify(request);
       await draftWrite.catch(() => {});
-      if (!dirty(tab)) await store.remove(tab.key);
+      if (!dirty(tab)) await store.remove(tab.key, "draft");
       await refreshList();
       showToast("请求已保存到本机");
     });
@@ -782,13 +796,13 @@ function createFolder() {
 }
 function deleteEntry(entry: Entry) {
   confirm(`删除“${entry.name}”及其内容？此操作不可撤销。`, async () => {
-    await store.remove(entry.id);
+    await store.remove(entry.id, entry.kind);
     await refreshStructure();
     await refreshList();
   });
 }
 function clearHistory() {
-  confirm("清空本地请求历史？已保存的集合不会被删除。", async () => {
+  confirm(`清空「${projectName.value}」的全部发送历史？`, async () => {
     await store.clearHistory();
     await refreshList();
   });
@@ -798,7 +812,7 @@ async function selectEnvironment() {
   environmentLoading.value = true;
   try {
     const next = environmentId.value
-      ? await store.get<Environment>(environmentId.value)
+      ? await store.get<Environment>(environmentId.value, "environment")
       : { name: "无环境", values: [] };
     if (seq === envSeq) environment.value = next;
   } catch (e) {
@@ -815,7 +829,7 @@ async function openEnvironment(id = environmentId.value) {
     editEnvKind.value = "environment";
     editEnvId.value = id;
     editEnv.value = id
-      ? await store.get<Environment>(id)
+      ? await store.get<Environment>(id, "environment")
       : { name: "新环境", values: [] };
     modal.value = "environment";
     modalError.value = "";
@@ -1208,7 +1222,7 @@ async function startRunner() {
         if (runnerStop) break;
         if (++steps > 10000)
           throw new Error("运行步骤超过 10,000，已停止可能的循环");
-        const request = normalizeRequest(await store.get(records[index]!.id));
+        const request = normalizeRequest(await store.get(records[index]!.id, "request"));
         const tab = newTab(request, JSON.stringify(request));
         tabs.value.push(tab);
         selected.value = tab.key;
@@ -1354,23 +1368,8 @@ async function copyResponse() {
     showToast("已复制当前预览");
   });
 }
-async function chooseImport() {
-  await guard(async () => {
-    const path = await open({
-      multiple: false,
-      filters: [
-        { name: "API 数据", extensions: ["json", "yaml", "yml", "txt"] },
-      ],
-    });
-    if (typeof path === "string") importText.value = await api.readFile(path);
-  });
-}
-function openHistoryImport() {
-  closeModal();
-  historyImportOpen.value = true;
-}
 async function historyImported(report: api.HistoryImportReport) {
-  historyImportOpen.value = false;
+  importStart.value = null;
   nav.value = "history";
   search.value = "";
   page.value = 0;
@@ -1381,39 +1380,17 @@ async function historyImported(report: api.HistoryImportReport) {
   notice.value = counts.join("，") + "。";
   await refreshList();
 }
-async function runImport() {
-  transferBusy.value = true;
-  modalError.value = "";
-  try {
-    const result = importText.value.trim().startsWith("curl")
-      ? {
-          requests: [importCurl(importText.value)],
-          documents: [],
-          warnings: [],
-        }
-      : importData(
-          importText.value.trim().startsWith("{")
-            ? importText.value
-            : await api.parseDefinition(importText.value),
-        );
-    await store.importDocuments([
-      ...result.documents,
-      ...result.requests.map((request) => ({
-        ...api.requestEntry(request),
-        url: publicUrl(request.url),
-      })),
-    ]);
+async function dataImported(first: RequestDoc | undefined, count: number, warnings: string[]) {
+  importStart.value = null;
+  await guard(async () => {
     await refreshStructure();
     await refreshList();
-    if (result.requests[0])
-      addTab(result.requests[0], JSON.stringify(result.requests[0]));
-    modal.value = "none";
-    notice.value = `导入完成：${result.requests.length} 个请求。${result.warnings.join("；")}`;
-  } catch (e) {
-    modalError.value = String(e);
-  } finally {
-    transferBusy.value = false;
-  }
+    if (first) addTab(first, JSON.stringify(first));
+    notice.value = `已导入 ${count} 个请求。${warnings.join("。")}`;
+  });
+}
+function refreshHistoryLocation() {
+  if (nav.value === "history") void refreshList();
 }
 function openExport() {
   exportText.value = exportCurl(doc.value);
@@ -1433,7 +1410,12 @@ async function exportJson() {
   });
 }
 function keyboard(event: KeyboardEvent) {
-  if (!props.active || modal.value !== "none" || event.isComposing) return;
+  if (event.defaultPrevented || !props.active || modal.value !== "none" || importStart.value || historySettingsOpen.value ||
+      event.isComposing || (event.target instanceof Element && event.target.closest('[aria-modal="true"]'))) return;
+  if (compactNavigation.value && navigationOpen.value) {
+    if (event.key === "Escape") void toggleNavigation(false);
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
     event.preventDefault();
     void sendRequest();
@@ -1494,6 +1476,7 @@ onMounted(async () => {
   });
   if (workbench.value) workbenchObserver.observe(workbench.value);
   window.addEventListener("keydown", keyboard);
+  window.addEventListener(api.historyLocationChanged, refreshHistoryLocation);
   if (!api.desktop) {
     loadError.value = "网络和本地存储功能需在 Agent Dock 桌面应用中使用";
     return;
@@ -1519,6 +1502,7 @@ onUnmounted(() => {
   clearTimeout(searchTimer);
   clearTimeout(idleTimer);
   window.removeEventListener("keydown", keyboard);
+  window.removeEventListener(api.historyLocationChanged, refreshHistoryLocation);
   void stopAll();
   decoders.clear();
   void api.release(undefined, true).catch(() => {});
@@ -1529,15 +1513,15 @@ onUnmounted(() => {
   <section
     ref="workbench"
     :inert="switchingProject"
-    :class="['posttool', { 'pt-sidebar-resizing': sidebarResizing }]"
+    :class="['posttool', { 'pt-sidebar-resizing': sidebarResizing, 'pt-compact-navigation': compactNavigation, 'pt-nav-open': navigationOpen && compactNavigation }]"
     :style="{ '--pt-sidebar-width': `${sidebarWidth}px` }"
     aria-label="postTool API 工作台"
   >
-    <aside v-if="active" class="pt-sidebar">
+    <aside v-if="active" v-show="!compactNavigation || navigationOpen" id="posttool-navigation" class="pt-sidebar" aria-label="项目导航">
       <div class="pt-brand">
         <span class="pt-brand-mark"><PostToolIcon name="bolt" /></span>
-        <div><strong>postTool</strong><span>API 工作台</span></div>
-        <span class="pt-local-tag" title="数据保存在本机"><PostToolIcon name="shield" /></span>
+        <div><strong>PostTool</strong><span>API 工作台</span></div>
+        <button v-if="compactNavigation" ref="navClose" class="pt-nav-close" @click="toggleNavigation(false)">返回请求<PostToolIcon name="chevron" /></button>
       </div>
       <div class="pt-project-row">
         <label>项目
@@ -1586,6 +1570,10 @@ onUnmounted(() => {
           aria-label="搜索请求"
           placeholder="搜索请求或 URL"
       /></label>
+      <div v-if="nav === 'history'" class="pt-history-tools" role="group" aria-label="历史管理">
+        <button :disabled="!api.desktop" @click="importStart = 'history'"><PostToolIcon name="download" />导入历史</button>
+        <button :disabled="!api.desktop" @click="historySettingsOpen = true"><PostToolIcon name="settings" />存储设置</button>
+      </div>
       <div v-if="nav === 'request'" class="pt-collections">
         <div class="pt-section-caption">
           <span>集合</span><span>{{ collections.length }}</span>
@@ -1655,7 +1643,7 @@ onUnmounted(() => {
             aria-label="全选当前页请求"
             @change="toggleAllEntries"
           />
-          <span>{{ selectedEntries.length ? `已选 ${selectedEntries.length} 条` : '请求' }}</span>
+          <span>{{ selectedEntries.length ? `已选 ${selectedEntries.length} 条` : { request: '请求', history: '发送历史', draft: '草稿' }[nav] }}</span>
         </label>
         <button
           :disabled="!api.desktop || !selectedEntries.length || copyBusy || environmentLoading || runner.running"
@@ -1678,9 +1666,10 @@ onUnmounted(() => {
           {{ loadError }}<button @click="refreshList">重试</button>
         </div>
         <div v-else-if="!entries.length" class="pt-empty">
-          <PostToolIcon :name="search ? 'search' : 'collection'" />
-          <span>{{ search ? "未找到符合条件的请求" : "这里还没有请求" }}</span
-          ><button @click="search ? (search = '') : addTab()">
+          <PostToolIcon :name="search ? 'search' : nav === 'history' ? 'history' : 'collection'" />
+          <span>{{ search ? "未找到符合条件的请求" : nav === 'history' ? "暂无发送历史" : nav === 'draft' ? "暂无草稿" : "这里还没有请求" }}</span>
+          <small v-if="nav === 'history' && !search">发送请求后，记录会出现在这里。</small>
+          <button v-else @click="search ? (search = '') : addTab()">
             {{ search ? "清除筛选" : "新建请求" }}
           </button>
         </div>
@@ -1727,23 +1716,16 @@ onUnmounted(() => {
         </button>
       </div>
       <div v-if="nav === 'history'" class="pt-history-actions">
-        <button :disabled="!api.desktop" @click="openHistoryImport">导入历史</button>
-        <button class="pt-clear" @click="clearHistory">清空历史</button>
+        <button class="pt-clear" :disabled="!api.desktop || (!total && !search)" @click="clearHistory"><PostToolIcon name="trash" />清空历史</button>
       </div>
       <div class="pt-side-footer">
-        <button
-          @click="
-            modal = 'import';
-            modalError = '';
-          "
-        >
-          导入</button
-        ><button @click="openExport">导出</button
+        <button :disabled="!api.desktop" @click="importStart = 'sources'"><PostToolIcon name="download" />导入</button
+        ><button @click="openExport"><PostToolIcon name="upload" />导出</button
         ><span><PostToolIcon name="shield" />本地存储</span>
       </div>
     </aside>
     <div
-      v-if="active"
+      v-if="active && !compactNavigation"
       class="pt-sidebar-divider"
       role="separator"
       aria-label="调整 postTool 左侧栏宽度"
@@ -1789,8 +1771,9 @@ onUnmounted(() => {
         <button class="pt-menu-danger" role="menuitem" :disabled="copyBusy" @click="deleteMenuTarget"><PostToolIcon name="trash" />{{ ['collection', 'folder'].includes(contextMenu.entry.kind) ? '删除及其内容' : '删除请求' }}</button>
       </div>
     </Teleport>
-    <main class="pt-main">
+    <main v-show="!compactNavigation || !navigationOpen" class="pt-main">
       <header v-if="active" class="pt-workbar">
+        <button v-if="compactNavigation" ref="navToggle" class="pt-nav-toggle" aria-controls="posttool-navigation" :aria-expanded="navigationOpen" @click="toggleNavigation(true)"><PostToolIcon name="folder" />项目导航</button>
         <div class="pt-client-switch" role="group" aria-label="客户端类型">
           <button
             :class="{ selected: clientMode === 'http' }"
@@ -2236,7 +2219,7 @@ onUnmounted(() => {
         </div>
         <section class="pt-response" aria-label="响应">
           <header class="pt-response-bar">
-            <strong>响应<span>RESPONSE</span></strong>
+            <strong>响应</strong>
             <span
               v-if="current.response?.status"
               :class="[
@@ -2362,9 +2345,10 @@ onUnmounted(() => {
         <span>{{ busyCount ? "网络任务运行中" : "就绪" }}</span>
       </footer>
     </main>
-    <PostToolHistoryImport v-if="historyImportOpen && active"
-      :project-id="props.projectId" :project-name="props.projects.find(p => p.id === props.projectId)?.name ?? '当前项目'"
-      @close="historyImportOpen = false" @imported="historyImported" />
+    <PostToolImportDialog v-if="importStart && active" v-model:text="importText" :start="importStart"
+      :project-id="props.projectId" :project-name="projectName" @close="importStart = null"
+      @imported-history="historyImported" @imported-data="dataImported" />
+    <PostToolHistoryLocation v-if="historySettingsOpen && active" @close="historySettingsOpen = false" />
     <PostToolCollection
       v-if="collectionEditing && active"
       :entry="collectionEditing"
@@ -2384,29 +2368,16 @@ onUnmounted(() => {
           :class="{
             'pt-dialog-wide': [
               'environment',
-              'import',
               'export',
               'runner',
             ].includes(modal),
           }"
           role="dialog"
           aria-modal="true"
-          :aria-label="
-            modal === 'environment'
-              ? '环境变量'
-              : modal === 'import'
-                ? '导入 API 数据'
-                : modalTitle
-          "
+          :aria-label="modal === 'environment' ? '环境变量' : modalTitle"
         >
           <header>
-            <strong>{{
-              modal === "environment"
-                ? "环境变量"
-                : modal === "import"
-                  ? "导入 API 数据"
-                  : modalTitle
-            }}</strong
+            <strong>{{ modal === "environment" ? "环境变量" : modalTitle }}</strong
             ><button aria-label="关闭弹窗" @click="closeModal">×</button>
           </header>
           <div class="pt-dialog-body">
@@ -2424,20 +2395,6 @@ onUnmounted(() => {
               /></label>
               <PostToolPairs v-model="editEnv.values" secrets />
               <p class="pt-hint">数据在本机加密保存；勾选敏感值后隐藏显示。</p>
-            </template>
-            <template v-else-if="modal === 'import'">
-              <button :disabled="!api.desktop" @click="openHistoryImport">从 Apifox 或 Postman 导入发送历史</button>
-              <p class="pt-hint">
-                粘贴 cURL、Postman Collection / Environment 或 OpenAPI
-                JSON。导入内容不会作为命令执行。
-              </p>
-              <button @click="chooseImport">选择本地文件</button>
-              <textarea
-                v-model="importText"
-                aria-label="导入内容"
-                spellcheck="false"
-                placeholder="curl https://… 或粘贴 JSON"
-              />
             </template>
             <template v-else-if="modal === 'export'">
               <p class="pt-hint">
@@ -2543,14 +2500,6 @@ onUnmounted(() => {
               @click="saveEnvironment"
             >
               {{ transferBusy ? "保存中…" : "保存变量" }}
-            </button>
-            <button
-              v-if="modal === 'import'"
-              class="pt-primary"
-              :disabled="transferBusy || !importText.trim()"
-              @click="runImport"
-            >
-              {{ transferBusy ? "导入中…" : "导入到本机" }}
             </button>
             <template v-if="modal === 'runner'"
               ><button v-if="runner.results.length" @click="exportRunner">
