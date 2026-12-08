@@ -351,6 +351,19 @@ export function isDarkColor(hex: string) {
   return colorLuminance(hex) < 0.45
 }
 
+/** Dark mode's shared highlight: links, active states, charts and "new" badges on every page. */
+export const DARK_SIGNAL = '#5EC2B7'
+
+/**
+ * The one colour pages use for highlights. A tinted accent is used as is; a grey accent (the
+ * monochrome dark default) falls back to the theme's signal so pages do not invent their own blue.
+ */
+export function signalColor(accent: string, resolved: 'light' | 'dark') {
+  const { r, g, b } = toRgb(accent)
+  if (Math.max(r, g, b) - Math.min(r, g, b) >= 40) return accent
+  return resolved === 'light' ? themeDefaults('light').accent : DARK_SIGNAL
+}
+
 export function themePaint(
   custom: string,
   fallback: string,
@@ -416,6 +429,9 @@ export function applyAppearance(input: Appearance) {
   setVar('--ad-primary', light ? accent : mixHex(foreground, '#FFFFFF', 0.92))
   setVar('--ad-primary-text', light ? '#FFFFFF' : '#111111')
   setVar('--ad-range-accent', accent)
+  const signal = signalColor(accent, resolved)
+  setVar('--ad-signal', signal)
+  setVar('--ad-signal-text', isDarkColor(signal) ? '#FFFFFF' : '#0B0F13')
   setVar('--ad-sidebar', appearance.translucentSidebar ? glassFill(sidebarInk) : sidebarInk)
   setVar('--ad-sans', ui)
   setVar('--ad-display', ui)

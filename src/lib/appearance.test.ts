@@ -22,6 +22,8 @@ import {
   parseTheme,
   resolvedTheme,
   themeDefaults,
+  DARK_SIGNAL,
+  signalColor,
   themePaint
 } from './appearance.ts'
 
@@ -239,4 +241,24 @@ test('mac glass lets native vibrancy show through instead of css-blurring the we
   assert.match(chrome, /UnderWindowBackground/)
   assert.match(chrome, /NSVisualEffectState::Active/)
   assert.match(conf, /macOSPrivateApi/)
+})
+
+test('grey accents fall back to one shared signal colour per theme', () => {
+  assert.equal(signalColor(themeDefaults('dark').accent, 'dark'), DARK_SIGNAL)
+  assert.equal(signalColor('#808080', 'light'), themeDefaults('light').accent)
+  assert.equal(signalColor('#D97757', 'dark'), '#D97757')
+  assert.ok(contrastRatio(DARK_SIGNAL, themeDefaults('dark').background) >= 4.5)
+  assert.ok(contrastRatio(DARK_SIGNAL, '#1F2327') >= 4.5)
+})
+
+test('pages read colours from shared tokens instead of private palettes', () => {
+  const dir = dirname(fileURLToPath(import.meta.url))
+  const hex = /#[0-9a-fA-F]{3,8}\b/
+  for (const file of ['document-reader.css']) {
+    const css = readFileSync(join(dir, '../styles', file), 'utf8')
+    assert.doesNotMatch(css, hex, file)
+    assert.doesNotMatch(css, /rgba?\(\s*\d/, file)
+  }
+  const usage = readFileSync(join(dir, '../components/UsagePane.vue'), 'utf8')
+  assert.match(usage, /--usage-chart: var\(--ad-signal\)/)
 })

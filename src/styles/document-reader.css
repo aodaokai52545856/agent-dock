@@ -1,43 +1,18 @@
 .reader-mask {
-  --doc-accent: #89bfff;
-  --doc-ink: #e4edf5;
-  --doc-muted: #a4b3c2;
-  --doc-bg: #191f26;
-  --doc-inset: #151b22;
-  --doc-head: #243241;
-  --doc-line: #344252;
+  /* Readers sit on the app's float surface and share its signal colour in both themes. */
+  --doc-accent: var(--ad-signal);
+  --doc-ink: var(--ad-text);
+  --doc-muted: color-mix(in srgb, var(--ad-muted) 72%, var(--ad-text));
+  --doc-bg: var(--ad-float-solid);
+  --doc-inset: var(--ad-float-inset-solid);
+  --doc-head: color-mix(in srgb, var(--ad-text) 7%, var(--ad-float-solid));
+  --doc-line: color-mix(in srgb, var(--ad-text) 13%, var(--ad-float-solid));
+  --doc-code: color-mix(in srgb, var(--ad-signal) 62%, var(--ad-text));
   --doc-tint: color-mix(in srgb, var(--doc-accent) 9%, var(--doc-bg));
   --doc-row: color-mix(in srgb, var(--doc-accent) 3%, var(--doc-bg));
 }
-html[data-theme='light'] .reader-mask {
-  --doc-accent: #2468a8;
-  --doc-ink: #263445;
-  --doc-muted: #586b7d;
-  --doc-bg: #ffffff;
-  --doc-inset: #f5f7fa;
-  --doc-head: #edf3fa;
-  --doc-line: #d5dfe9;
-}
 .reader-mask.markdown-reader {
-  --doc-bg: #222624;
-  --doc-inset: #1d211f;
-  --doc-head: #2c322e;
-  --doc-line: #3a423d;
-  --doc-ink: #edf0e9;
-  --doc-muted: #adb6ae;
-  --doc-accent: #a8d4bd;
-  --doc-code: #c6ddcf;
   --doc-pad: clamp(18px, 2.5cqi, 32px);
-}
-html[data-theme='light'] .reader-mask.markdown-reader {
-  --doc-bg: #fdfdfb;
-  --doc-inset: #f4f6f2;
-  --doc-head: #eaf0e9;
-  --doc-line: #d8dfd7;
-  --doc-ink: #242d27;
-  --doc-muted: #59685e;
-  --doc-accent: #30694f;
-  --doc-code: #375f4c;
 }
 .reader-mask .dialog {
   position: relative;
@@ -87,8 +62,8 @@ html[data-theme='light'] .reader-mask.markdown-reader {
 .note-tools button { width: 30px; height: 30px; display: grid; place-items: center; color: var(--doc-muted); border-radius: 5px; }
 .note-tools button:is(:hover, [aria-pressed='true'], [aria-expanded='true']) { background: var(--doc-tint); color: var(--doc-ink); }
 .reader-mask .btn { min-height: 30px; height: 30px; padding: 0 10px; border-radius: 6px; font-size: 12px; }
-.markdown-reader .btn-primary { color: var(--doc-bg); background: var(--doc-accent); border: 1px solid transparent; }
-.markdown-reader .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--doc-accent) 86%, var(--doc-ink)); }
+.markdown-reader .btn-primary { color: var(--ad-primary-text); background: var(--ad-primary); border: 1px solid transparent; }
+.markdown-reader .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--ad-primary) 88%, var(--doc-bg)); }
 .markdown-reader .btn-ghost { color: var(--doc-ink); background: transparent; border: 1px solid transparent; }
 .markdown-reader .btn-ghost:hover:not(:disabled) { background: var(--doc-tint); border-color: var(--doc-line); }
 .reader-mask [role='tablist'] { display: flex; gap: 20px; }
@@ -179,7 +154,7 @@ html[data-theme='light'] .reader-mask.markdown-reader {
 .reader-mask [data-density='comfortable'] .md :is(th, td) { padding: 12px; font-size: 14px; }
 .reader-mask .md > :last-child { margin-bottom: 0; }
 @container (max-width: 760px) {
-  .reader-mask .outline { position: absolute; inset: 0 auto 0 0; z-index: 1; width: 224px; box-shadow: 4px 0 12px #0002; }
+  .reader-mask .outline { position: absolute; inset: 0 auto 0 0; z-index: 1; width: 224px; box-shadow: var(--ad-shadow); }
 }
 @container (max-width: 520px) {
   .markdown-reader .dialog > .note-toolbar { gap: 6px; padding: 8px 8px 8px 14px; }

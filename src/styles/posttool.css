@@ -7,9 +7,9 @@
   --pt-control: max(32px, calc(var(--ad-font) + 16px));
   --pt-small-control: max(28px, calc(var(--ad-font) + 12px));
   --pt-secondary: color-mix(in srgb, var(--ad-muted) 72%, var(--ad-text));
-  --pt-green: color-mix(in srgb, var(--ad-success) 67%, var(--ad-text));
-  --pt-yellow: color-mix(in srgb, var(--ad-warning) 64%, var(--ad-text));
-  --pt-red: color-mix(in srgb, var(--ad-error) 72%, var(--ad-text));
+  --pt-green: var(--ad-ok-ink);
+  --pt-yellow: var(--ad-warn-ink);
+  --pt-red: var(--ad-err-ink);
   --pt-blue: color-mix(in srgb, var(--ad-antigravity) 74%, var(--ad-text));
   --pt-purple: color-mix(in srgb, var(--ad-grok) 62%, var(--ad-text));
   color: var(--ad-text);

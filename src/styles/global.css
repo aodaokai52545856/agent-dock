@@ -375,7 +375,7 @@ html[data-theme='light'] ::selection {
   height: 20px;
   padding: 0 8px;
   border-radius: var(--ad-radius-pill);
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--ad-text) 6%, transparent);
   color: var(--ad-muted);
   font-size: 12px;
   line-height: 20px;
@@ -387,10 +387,10 @@ html[data-theme='light'] ::selection {
   height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: #4ade80;
+  background: var(--ad-live);
   box-shadow:
-    0 0 0 3px rgba(74, 222, 128, 0.22),
-    0 0 10px rgba(74, 222, 128, 0.7);
+    0 0 0 3px color-mix(in srgb, var(--ad-live) 22%, transparent),
+    0 0 10px color-mix(in srgb, var(--ad-live) 70%, transparent);
 }
 
 .live-dot.is-busy {
@@ -409,7 +409,7 @@ html[data-theme='light'] ::selection {
   bottom: 7px;
   width: 3px;
   border-radius: 99px;
-  background: #4ade80;
+  background: var(--ad-live);
   pointer-events: none;
 }
 
@@ -436,14 +436,14 @@ html[data-theme='light'] ::selection {
   100% {
     opacity: 1;
     box-shadow:
-      0 0 0 3px rgba(74, 222, 128, 0.22),
-      0 0 10px rgba(74, 222, 128, 0.7);
+      0 0 0 3px color-mix(in srgb, var(--ad-live) 22%, transparent),
+      0 0 10px color-mix(in srgb, var(--ad-live) 70%, transparent);
   }
   50% {
     opacity: 0.32;
     box-shadow:
-      0 0 0 3px rgba(74, 222, 128, 0.08),
-      0 0 3px rgba(74, 222, 128, 0.2);
+      0 0 0 3px color-mix(in srgb, var(--ad-live) 8%, transparent),
+      0 0 3px color-mix(in srgb, var(--ad-live) 20%, transparent);
   }
 }
 
@@ -455,18 +455,18 @@ html[data-theme='light'] ::selection {
 }
 
 .ad-tag--ok {
-  color: var(--ad-success);
+  color: var(--ad-ok-ink);
   background: color-mix(in srgb, var(--ad-success) 14%, transparent);
 }
 
 .ad-tag--warn {
-  color: var(--ad-warning);
+  color: var(--ad-warn-ink);
   background: color-mix(in srgb, var(--ad-warning) 14%, transparent);
 }
 
 .ad-tag--info {
-  color: var(--ad-text);
-  background: rgba(255, 255, 255, 0.08);
+  color: var(--ad-signal);
+  background: var(--ad-signal-soft);
 }
 
 .switch {
@@ -491,8 +491,8 @@ html[data-theme='light'] ::selection {
   height: 20px;
   flex-shrink: 0;
   border-radius: var(--ad-radius-pill);
-  background: #2a2a2a;
-  border: 1px solid var(--ad-border);
+  background: var(--ad-hover);
+  border: 1px solid var(--ad-border-strong);
   transition: background var(--ad-transition), border-color var(--ad-transition);
 }
 
@@ -504,17 +504,17 @@ html[data-theme='light'] ::selection {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #ececec;
+  background: var(--ad-muted);
   transition: transform var(--ad-transition);
 }
 
 .switch input:checked + .switch-ui {
-  background: #ececec;
-  border-color: #ececec;
+  background: var(--ad-primary);
+  border-color: var(--ad-primary);
 }
 
 .switch input:checked + .switch-ui::after {
-  background: #111111;
+  background: var(--ad-primary-text);
   transform: translateX(16px);
 }
 

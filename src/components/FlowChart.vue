@@ -545,8 +545,8 @@ const linkLine = computed(() => {
   min-width: 100%;
   min-height: 100%;
   background-image:
-    linear-gradient(to right, rgba(236, 236, 236, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(236, 236, 236, 0.04) 1px, transparent 1px);
+    linear-gradient(to right, color-mix(in srgb, var(--ad-text) 4%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--ad-text) 4%, transparent) 1px, transparent 1px);
   background-size: 16px 16px;
   background-position: 0 0;
 }
@@ -697,7 +697,7 @@ const linkLine = computed(() => {
 
 .node-del:hover {
   color: var(--ad-error);
-  background: rgba(226, 75, 74, 0.16);
+  background: color-mix(in srgb, var(--ad-error) 16%, transparent);
 }
 
 .handle {

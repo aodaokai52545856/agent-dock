@@ -558,7 +558,7 @@ h3 {
   margin: 0 0 16px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(201, 162, 39, 0.12);
+  background: color-mix(in srgb, var(--ad-warning) 12%, transparent);
   color: var(--ad-warning);
   font-size: 13px;
 }

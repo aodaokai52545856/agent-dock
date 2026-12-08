@@ -56,6 +56,15 @@
   --ad-primary: #eeeeee;
   --ad-primary-text: #111111;
   --ad-term-blue: var(--ad-dsh);
+  /* One highlight hue for every page: links, active tabs, charts, "update available". */
+  --ad-signal: #5ec2b7;
+  --ad-signal-text: #0b0f13;
+  --ad-signal-soft: color-mix(in srgb, var(--ad-signal) 14%, transparent);
+  --ad-live: #4ade80;
+  /* Status colours readable as text on any surface. */
+  --ad-ok-ink: color-mix(in srgb, var(--ad-success) 67%, var(--ad-text));
+  --ad-warn-ink: color-mix(in srgb, var(--ad-warning) 64%, var(--ad-text));
+  --ad-err-ink: color-mix(in srgb, var(--ad-error) 72%, var(--ad-text));
   --ad-term-magenta: var(--ad-grok);
   --ad-term-cyan: var(--ad-pi);
 
@@ -136,6 +145,9 @@ html[data-theme='light'] {
   --ad-primary-text: #ffffff;
   --ad-focus-ring: rgba(15, 118, 110, 0.18);
   --ad-range-accent: #0f766e;
+  --ad-signal: #0f766e;
+  --ad-signal-text: #ffffff;
+  --ad-live: #2f9e5b;
   --ad-shadow: 0 1px 2px rgba(60, 40, 10, 0.05), 0 6px 18px rgba(60, 40, 10, 0.08);
   --ad-shadow-dialog: 0 18px 48px rgba(60, 40, 10, 0.14), 0 0 0 1px rgba(88, 67, 28, 0.08);
   --ad-shadow-menu: 0 10px 28px rgba(60, 40, 10, 0.12), 0 0 0 1px rgba(88, 67, 28, 0.08);

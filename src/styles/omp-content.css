@@ -34,7 +34,7 @@ html[data-theme='light'] .omp-pane {
 .omp-pane .omp-markdown :is(h1,h2,h3,h4,h5,h6) { font-family: var(--ad-display); margin: 24px 0 12px; font-weight: 600; line-height: 1.5; }
 .omp-pane .omp-markdown h1 { font-size: 24px; padding-bottom: 8px; border-bottom: 1px solid var(--ad-border-strong); }
 .omp-pane .omp-markdown h2 { font-size: 20px; }
-.omp-pane .omp-markdown h3 { font-size: 16px; color: var(--omp-blue); }
+.omp-pane .omp-markdown h3 { font-size: 16px; color: var(--ad-signal); }
 .omp-pane .omp-markdown :is(h4,h5,h6) { font-size: 14px; }
 .omp-pane .omp-markdown :is(p,ul,ol,blockquote,table) { margin: 0 0 12px; }
 .omp-pane .omp-markdown :is(ul,ol) { padding-left: 24px; }
@@ -44,9 +44,9 @@ html[data-theme='light'] .omp-pane {
 .omp-pane .omp-markdown li:has(> input[type='checkbox']) { list-style: none; padding-left: 0; }
 .omp-pane .omp-markdown li input[type='checkbox'] { display: inline-block; width: 14px; height: 14px; min-height: 0; padding: 0; margin: 0 8px 0 0; vertical-align: middle; accent-color: var(--omp-blue); }
 .omp-pane .omp-markdown strong { font-weight: 600; }
-.omp-pane .omp-markdown a { color: var(--omp-blue); text-decoration: underline; text-underline-offset: 3px; }
+.omp-pane .omp-markdown a { color: var(--ad-signal); text-decoration: underline; text-underline-offset: 3px; }
 .omp-pane .omp-markdown code { font-family: var(--ad-mono); font-size: .92em; padding: 2px 4px; border-radius: 4px; color: var(--omp-orange); background: var(--ad-harbor); }
-.omp-pane .omp-markdown blockquote { padding: 8px 16px; border-left: 3px solid var(--omp-blue); background: color-mix(in srgb, var(--omp-blue) 6%, var(--ad-ink)); color: var(--ad-muted); border-radius: 0 4px 4px 0; }
+.omp-pane .omp-markdown blockquote { padding: 8px 16px; border-left: 3px solid var(--ad-signal); background: color-mix(in srgb, var(--ad-signal) 6%, var(--ad-ink)); color: var(--ad-muted); border-radius: 0 4px 4px 0; }
 .omp-pane .omp-markdown blockquote > :last-child { margin-bottom: 0; }
 .omp-pane .omp-markdown hr { border: 0; border-top: 1px solid var(--ad-border); margin: 24px 0; }
 .omp-pane .omp-markdown img, .omp-pane .omp-image { max-width: 100%; height: auto; max-height: 480px; object-fit: contain; border-radius: 4px; }
