@@ -116,6 +116,12 @@ function run() {
   result.value = convertText(source.value, charset.value)
 }
 
+async function runAndCopy() {
+  if (!convertEnabled.value) return
+  run()
+  await copyText(result.value)
+}
+
 watch(source, () => {
   result.value = ''
 })
@@ -234,6 +240,16 @@ onUnmounted(() => {
         </select>
         <button type="button" class="btn btn-primary" :disabled="!convertEnabled" @click="run">
           全部转换
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost"
+          :disabled="!convertEnabled"
+          title="全部转换并复制结果"
+          aria-label="全部转换并复制"
+          @click="runAndCopy"
+        >
+          转换并复制
         </button>
         <button
           type="button"
