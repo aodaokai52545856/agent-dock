@@ -887,7 +887,7 @@ const confirmCopy = () => {
     <StatusBar
       :docs-open="!layout.docRailCollapsed"
       @settings="settingsOpen = true"
-      @refresh="store.appMode === 'bridge' ? refreshCodexThreads() : refreshSessions()"
+      @refresh="refreshCodexThreads"
       @docs="toggleDocRail"
     />
 

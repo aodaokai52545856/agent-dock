@@ -15,6 +15,7 @@ async page => {
       p0: [history('旧号的分析', 'old'), history('旧号的报告', 'old'), history('保留的会话', 'keep')],
       p1: [history('旧号的另一个项目', 'old'), history('另一个账号', 'keep')]
     }
+    window.addFixtureSession = () => records.p0.push(history('刚创建的会话', 'keep'))
     const windows = [
       { id: 'win1', title: '另一个项目的终端', projectId: 'p1', account: 'old' },
       { id: 'login-test', title: 'Claude 登录窗口' }
@@ -82,6 +83,10 @@ async page => {
   const countCalls = cmd => page.evaluate(cmd => window.sidebarSmokeCalls.filter(([name]) => name === cmd).length, cmd)
   const title = text => page.locator('.row-title').filter({ hasText: text })
   await oldGroup.waitFor()
+  assert(!await page.getByRole('button', { name: '刷新会话', exact: true }).count(), 'Duplicate session refresh button is visible')
+  await page.evaluate(() => window.addFixtureSession())
+  await page.getByRole('complementary', { name: '工作区', exact: true }).getByRole('button', { name: '刷新', exact: true }).click()
+  await title('刚创建的会话').waitFor()
   const before = await page.locator('.session-head').boundingBox()
   await picker.click()
   const options = page.locator('.project-options')

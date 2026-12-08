@@ -561,13 +561,13 @@ watch(liveCount, (n) => {
       文档
     </button>
     <button
-      v-if="store.appMode !== 'usage'"
+      v-if="store.appMode === 'bridge'"
       type="button"
       class="link"
-      :disabled="store.appMode === 'console' ? store.sessionRefreshBusy : store.codexStatus === 'loading'"
+      :disabled="store.codexStatus === 'loading'"
       @click="$emit('refresh')"
     >
-      {{ store.appMode === 'bridge' ? '刷新线程' : '刷新会话' }}
+      刷新线程
     </button>
     <button type="button" class="link" @click="$emit('settings')">设置</button>
   </footer>
