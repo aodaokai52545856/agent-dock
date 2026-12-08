@@ -29,7 +29,7 @@
 <p align="center">
   <a href="#下载">下载</a>
   ·
-  <a href="#v0132-新能力">新能力</a>
+  <a href="#v0133-新能力">新能力</a>
   ·
   <a href="#能力">能力</a>
   ·
@@ -65,6 +65,16 @@
 本机已经有 `opencode`、`grok`、`kimi`、`claude`、Pi、DeepSeek、Cursor、Codex，但它们散落在各自终端和窗口里：会话难找、代理不一致、开发和审查抢同一条 thread。
 
 **Agent Dock** 把它们收进一个 frameless 深色窗口。客户只装安装包即可运行，不必装 Rust。
+
+---
+
+<a id="v0133-新能力"></a>
+
+## v0.1.33 新能力
+
+- 可以在 Agent Dock 中删除 Antigravity 会话。新建会话后，侧栏会自动切到对应工具。
+- 版本中心采用新布局，浅色主题改用纸墨配色，暗色主题也统一了各面板的颜色。
+- 文本转换新增「转换并复制」。切换弹窗内容时，窗口尺寸保持稳定。
 
 ---
 
@@ -494,7 +504,7 @@ npm run tauri:dev
 
 **必须在对应系统上打包**，不能从 Windows 打出 `.dmg` / `.AppImage`。产物把界面打进二进制，不再监听开发端口，落到 `release/`。
 
-版本号读 `package.json` 的 `version`。例如 `0.1.32` 会打出 `AgentDock-0.1.32-Setup.exe` 等文件名。
+版本号读 `package.json` 的 `version`。例如 `0.1.33` 会打出 `AgentDock-0.1.33-Setup.exe` 等文件名。
 
 ```bash
 npm run pack          # 当前系统
