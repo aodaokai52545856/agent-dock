@@ -226,28 +226,31 @@ function theme(ptyId?: string) {
   const muted = follow ? cssVar('--ad-muted', '#8a8a8a') : '#8a8a8a'
   const opacity = Number.parseFloat(cssVar('--ad-ui-opacity', '0')) || 0
   const scheme = termSchemeFromInk(ink)
+  // Forced-dark tools keep the dark palette even when the UI is light; the light tokens are tuned for paper.
+  const tone = (name: string, dark: string) => (follow ? cssVar(name, dark) : dark)
+  const accent = cssVar('--ad-accent', '#0f766e')
   return {
     background: termThemeBackground(ink, opacity),
     foreground,
-    cursor: foreground,
-    cursorAccent: scheme === 'dark' ? ink : foreground,
-    selectionBackground: scheme === 'dark' ? '#ffffff22' : '#00000018',
+    cursor: scheme === 'light' ? accent : foreground,
+    cursorAccent: scheme === 'dark' ? ink : '#ffffff',
+    selectionBackground: scheme === 'dark' ? '#ffffff22' : /^#[0-9a-f]{6}$/i.test(accent) ? `${accent}2e` : '#00000018',
     black: follow ? ink : ansiPaletteBlack(ink),
-    red: cssVar('--ad-error', '#e24b4a'),
-    green: cssVar('--ad-success', '#3d9a6a'),
-    yellow: cssVar('--ad-warning', '#c9a227'),
-    blue: cssVar('--ad-dsh', '#4f7cff'),
-    magenta: cssVar('--ad-grok', '#a78bfa'),
-    cyan: cssVar('--ad-pi', '#22d3ee'),
+    red: tone('--ad-error', '#e24b4a'),
+    green: tone('--ad-success', '#3d9a6a'),
+    yellow: tone('--ad-warning', '#c9a227'),
+    blue: tone('--ad-term-blue', '#4d6bfe'),
+    magenta: tone('--ad-term-magenta', '#a78bfa'),
+    cyan: tone('--ad-term-cyan', '#f4f4f4'),
     white: follow ? foreground : ansiPaletteWhite(foreground, ink),
     brightBlack: muted,
-    brightRed: cssVar('--ad-error', '#e24b4a'),
-    brightGreen: cssVar('--ad-opencode', '#6ee7b7'),
-    brightYellow: cssVar('--ad-warning', '#c9a227'),
-    brightBlue: cssVar('--ad-dsh', '#4f7cff'),
-    brightMagenta: cssVar('--ad-kimi', '#fb923c'),
-    brightCyan: cssVar('--ad-pi', '#22d3ee'),
-    brightWhite: '#ffffff'
+    brightRed: tone('--ad-error', '#e24b4a'),
+    brightGreen: tone('--ad-opencode', '#6ee7b7'),
+    brightYellow: tone('--ad-warning', '#c9a227'),
+    brightBlue: tone('--ad-term-blue', '#4d6bfe'),
+    brightMagenta: tone('--ad-kimi', '#007cff'),
+    brightCyan: tone('--ad-term-cyan', '#f4f4f4'),
+    brightWhite: scheme === 'light' ? foreground : '#ffffff'
   }
 }
 

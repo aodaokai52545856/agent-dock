@@ -1495,11 +1495,11 @@ onUnmounted(() => {
 
 .row--current {
   background: var(--ad-selected);
-  box-shadow: inset 0 0 0 1px rgba(236, 236, 236, 0.28);
+  box-shadow: inset 0 0 0 1px var(--ad-selected-ring);
 }
 
 .row--current .row-title {
-  color: var(--ad-text);
+  color: var(--ad-selected-ink);
 }
 
 

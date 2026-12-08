@@ -401,8 +401,9 @@ onUnmounted(() => {
 }
 
 .mode.is-on {
-  background: var(--ad-selected);
+  background: var(--ad-seg-on);
   color: var(--ad-text);
+  box-shadow: var(--ad-seg-shadow);
 }
 
 .drag {

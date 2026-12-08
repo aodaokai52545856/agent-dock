@@ -35,8 +35,8 @@ test('light theme does not keep a stored dark canvas', () => {
     uiForeground: '',
     uiOpacity: 0
   })
-  assert.equal(theme.bg, '#F3F3F3')
-  assert.equal(theme.fg, '#171717')
+  assert.equal(theme.bg, '#FFFDF9')
+  assert.equal(theme.fg, '#1F1D1A')
   assert.equal(theme.scheme, 'light')
 })
 

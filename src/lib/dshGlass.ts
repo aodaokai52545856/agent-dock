@@ -106,7 +106,7 @@ export function dshGlassCss(theme: DshGlassTheme) {
 
 export function dshGlassVars(theme: DshGlassTheme) {
   const css = dshGlassCss(theme)
-  const ink = theme.fg || (theme.scheme === 'light' ? '#171717' : '#ECECEC')
+  const ink = theme.fg || (theme.scheme === 'light' ? '#1F1D1A' : '#ECECEC')
   return {
     '--dsw-alias-bg-base': css.transparent,
     '--dsw-alias-bg-layer-1': css.transparent,

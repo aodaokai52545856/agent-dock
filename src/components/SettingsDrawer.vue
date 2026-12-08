@@ -659,11 +659,11 @@ defineExpose({ stopSave })
 }
 
 .theme-preview[data-theme='light'] {
-  background: linear-gradient(180deg, #ececec 0 18px, #ffffff 18px);
+  background: linear-gradient(180deg, #f5f2ec 0 18px, #fffdf9 18px);
 }
 
 .theme-preview[data-theme='system'] {
-  background: linear-gradient(90deg, #f3f3f3 50%, #0b0f13 50%);
+  background: linear-gradient(90deg, #fffdf9 50%, #0b0f13 50%);
 }
 
 .theme-preview i,

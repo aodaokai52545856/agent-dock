@@ -312,9 +312,17 @@ html[data-theme='light'] .ad-dialog,
 html[data-theme='light'] .ad-drawer,
 html[data-theme='light'] .ad-menu {
   --ad-raised: #ffffff;
-  --ad-harbor: #f5f5f5;
-  --ad-hover: #f1f1f1;
-  --ad-selected: #e8e8e8;
+  --ad-harbor: #f7f4ee;
+  --ad-hover: #f2eee7;
+  --ad-selected: color-mix(in srgb, var(--ad-accent) 11%, #ffffff);
+}
+
+html[data-theme='light'] .doc-layer {
+  box-shadow: -10px 0 28px rgba(60, 40, 10, 0.08);
+}
+
+html[data-theme='light'] ::selection {
+  background: color-mix(in srgb, var(--ad-accent) 22%, transparent);
 }
 
 .ad-menu-item {

@@ -97,7 +97,7 @@ export function systemPrefersLight() {
 
 export function themeDefaults(resolved: 'light' | 'dark') {
   if (resolved === 'light') {
-    return { background: '#F3F3F3', foreground: '#171717', accent: '#171717' }
+    return { background: '#FFFDF9', foreground: '#1F1D1A', accent: '#0F766E' }
   }
   return { background: '#0B0F13', foreground: '#ECECEC', accent: '#ECECEC' }
 }
@@ -300,6 +300,27 @@ export function chromeSurfaces(background: string, foreground: string) {
   }
 }
 
+/** Warm umber the default paper theme shades its chrome with, so grey panels stay warm instead of ash. */
+export const LIGHT_PAPER_SHADE = '#58431C'
+
+/**
+ * Light theme layers go the other way from dark: the work area is the brightest paper,
+ * chrome (title bar, sidebar, status bar) sits a shade below it, floating cards are pure white,
+ * and selection is an accent tint rather than a heavier grey.
+ */
+export function paperSurfaces(background: string, foreground: string, accent: string) {
+  const shade = background === themeDefaults('light').background ? LIGHT_PAPER_SHADE : foreground
+  return {
+    shade,
+    chrome: mixHex(shade, background, 0.06),
+    harbor: glassFill(mixHex(shade, background, 0.1)),
+    raised: glassFill(mixHex('#FFFFFF', background, 0.6)),
+    hover: glassFill(mixHex(shade, background, 0.115)),
+    selected: glassFill(mixHex(accent, background, 0.11)),
+    selectedInk: mixHex(accent, foreground, 0.8)
+  }
+}
+
 export function inkTones(
   foreground: string,
   background: string,
@@ -307,8 +328,8 @@ export function inkTones(
   theme: 'light' | 'dark'
 ) {
   const contrast = contrastPercent / 100
-  const mutedAmt = theme === 'light' ? 0.55 + contrast * 0.28 : 0.32 + contrast * 0.3
-  const faintAmt = theme === 'light' ? 0.4 + contrast * 0.22 : 0.18 + contrast * 0.22
+  const mutedAmt = theme === 'light' ? 0.62 + contrast * 0.25 : 0.32 + contrast * 0.3
+  const faintAmt = theme === 'light' ? 0.5 + contrast * 0.25 : 0.18 + contrast * 0.22
   return {
     muted: mixHex(foreground, background, mutedAmt),
     faint: mixHex(foreground, background, faintAmt)
@@ -367,7 +388,10 @@ export function applyAppearance(input: Appearance) {
   const accent = themePaint(appearance.accent, defaults.accent, resolved, 'ink')
   const contrast = appearance.contrast / 100
   const tones = inkTones(foreground, background, appearance.contrast, resolved)
-  const chrome = chromeSurfaces(background, foreground)
+  const light = resolved === 'light'
+  const paper = light ? paperSurfaces(background, foreground, accent) : null
+  const chrome = paper ?? { ...chromeSurfaces(background, foreground), selectedInk: foreground }
+  const sidebarInk = paper ? paper.chrome : background
   const ui = fontStack(appearance.uiFontFamily, UI_STACK)
   const content = appearance.contentFontFamily ? fontStack(appearance.contentFontFamily, UI_STACK) : ui
   const root = document.documentElement
@@ -381,6 +405,7 @@ export function applyAppearance(input: Appearance) {
   setVar('--ad-raised', chrome.raised)
   setVar('--ad-hover', chrome.hover)
   setVar('--ad-selected', chrome.selected)
+  setVar('--ad-selected-ink', chrome.selectedInk)
   setVar('--ad-text', foreground)
   setVar('--ad-muted-base', tones.muted)
   setVar('--ad-faint-base', tones.faint)
@@ -388,19 +413,21 @@ export function applyAppearance(input: Appearance) {
   setVar('--ad-accent-hover', mixHex(accent, foreground, 0.65))
   setVar('--ad-accent-active', mixHex(accent, background, 0.82))
   setVar('--ad-filament', accent)
-  setVar('--ad-primary', resolved === 'light' ? foreground : mixHex(foreground, '#FFFFFF', 0.92))
-  setVar('--ad-primary-text', resolved === 'light' ? background : '#111111')
+  setVar('--ad-primary', light ? accent : mixHex(foreground, '#FFFFFF', 0.92))
+  setVar('--ad-primary-text', light ? '#FFFFFF' : '#111111')
   setVar('--ad-range-accent', accent)
-  setVar(
-    '--ad-sidebar',
-    appearance.translucentSidebar ? `rgb(${rgbChannels(background)} / var(--ad-veil))` : background
-  )
+  setVar('--ad-sidebar', appearance.translucentSidebar ? glassFill(sidebarInk) : sidebarInk)
   setVar('--ad-sans', ui)
   setVar('--ad-display', ui)
   setVar('--ad-content', content)
   setVar('--ad-mono', codeFontStack(appearance.codeFontFamily))
-  setVar('--ad-border', `rgba(${rgbChannels(foreground)} / ${0.06 + contrast * 0.06})`)
-  setVar('--ad-border-strong', `rgba(${rgbChannels(foreground)} / ${0.12 + contrast * 0.08})`)
+  if (paper) {
+    setVar('--ad-border', `rgba(${rgbChannels(paper.shade)} / ${0.11 + contrast * 0.07})`)
+    setVar('--ad-border-strong', `rgba(${rgbChannels(paper.shade)} / ${0.2 + contrast * 0.07})`)
+  } else {
+    setVar('--ad-border', `rgba(${rgbChannels(foreground)} / ${0.06 + contrast * 0.06})`)
+    setVar('--ad-border-strong', `rgba(${rgbChannels(foreground)} / ${0.12 + contrast * 0.08})`)
+  }
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('ad-appearance'))
 }
 

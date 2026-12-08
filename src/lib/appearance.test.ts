@@ -13,7 +13,10 @@ import {
   defaultAppearance,
   glassFill,
   inkTones,
+  LIGHT_PAPER_SHADE,
   mixHex,
+  paperSurfaces,
+  UI_CONTRAST_DEFAULT,
   parseAppearance,
   parseHex,
   parseTheme,
@@ -98,7 +101,7 @@ test('dark theme default is navy ink; custom colors stay empty so light can stil
   assert.equal(look.accent, '')
   assert.equal(look.foreground, '')
   assert.equal(themeDefaults('dark').background, '#0B0F13')
-  assert.equal(themeDefaults('light').background, '#F3F3F3')
+  assert.equal(themeDefaults('light').background, '#FFFDF9')
 })
 
 test('light theme does not reuse a stored dark background', () => {
@@ -107,7 +110,7 @@ test('light theme does not reuse a stored dark background', () => {
     true
   )
   assert.equal(light.background, '')
-  assert.equal(themePaint(light.background, themeDefaults('light').background, 'light', 'surface'), '#F3F3F3')
+  assert.equal(themePaint(light.background, themeDefaults('light').background, 'light', 'surface'), '#FFFDF9')
   const dark = appearanceFromSettings({ uiTheme: 'dark', uiBackground: '#0B0F13' }, false)
   assert.equal(dark.background, '#0B0F13')
 })
@@ -140,6 +143,36 @@ test('chrome surfaces keep the veil so opacity and frost show through', () => {
     assert.match(value, /\/ var\(--ad-veil\)\)$/)
     assert.equal(value.startsWith('#'), false)
   }
+})
+
+function contrastRatio(a: string, b: string) {
+  const [hi, lo] = [colorLuminance(a), colorLuminance(b)].sort((x, y) => y - x)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+test('paper theme lifts toward white: chrome below the work area, cards above, selection tinted', () => {
+  const { background, foreground, accent } = themeDefaults('light')
+  assert.equal(accent, '#0F766E')
+  const paper = paperSurfaces(background, foreground, accent)
+  assert.equal(paper.shade, LIGHT_PAPER_SHADE)
+  assert.equal(colorLuminance(paper.chrome) < colorLuminance(background), true)
+  const raised = paper.raised.match(/rgb\((\d+) (\d+) (\d+)/)
+  assert.ok(raised)
+  assert.equal(raised.slice(1).every((n) => Number(n) >= 253), true)
+  for (const value of [paper.harbor, paper.raised, paper.hover, paper.selected]) {
+    assert.match(value, /\/ var\(--ad-veil\)\)$/)
+  }
+  assert.equal(contrastRatio(paper.selectedInk, background) >= 4.5, true)
+  const custom = paperSurfaces('#FAFAFA', '#171717', '#2563EB')
+  assert.equal(custom.shade, '#171717')
+})
+
+test('paper theme secondary ink passes AA on the chrome shade', () => {
+  const { background, foreground } = themeDefaults('light')
+  const chrome = paperSurfaces(background, foreground, '#0F766E').chrome
+  const tones = inkTones(foreground, background, UI_CONTRAST_DEFAULT, 'light')
+  assert.equal(contrastRatio(tones.muted, chrome) >= 4.5, true)
+  assert.equal(contrastRatio(tones.faint, chrome) >= 4.5, true)
 })
 
 test('light secondary ink stays darker than mid grey so glass still reads', () => {
