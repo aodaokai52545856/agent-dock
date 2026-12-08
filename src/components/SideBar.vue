@@ -901,7 +901,6 @@ onUnmounted(() => {
           class="ad-menu-item ad-menu-item--danger"
           :class="{ 'is-focus': menu.focus === 5 }"
           :disabled="!menuCanDelete()"
-          :title="menu.toolId === 'antigravity' ? '在 Antigravity 终端输入 /resume 管理会话' : undefined"
           @mouseenter="menu.focus = 5"
           @click="deleteSession"
         >

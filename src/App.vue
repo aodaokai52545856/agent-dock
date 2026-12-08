@@ -298,10 +298,6 @@ function askCloseAll(projectId?: string) {
 }
 
 function askDeleteSession(sessionId: string, toolId: ToolId) {
-  if (toolId === 'antigravity') {
-    showToast('请在 Antigravity 终端输入 /resume 管理会话')
-    return
-  }
   if (isFixedDshSession(toolId, sessionId)) {
     showToast('DeepSeek 入口不能删除')
     return
@@ -710,6 +706,8 @@ async function onClaudeSwitched() {
   }
 }
 
+const antigravityDeleteNote = 'Antigravity 会一并删除所选会话下的子会话。'
+
 const confirmCopy = () => {
   if (confirmMode.value === 'remove') {
     const name = removingProject.value?.name ?? '该项目'
@@ -721,9 +719,10 @@ const confirmCopy = () => {
   }
   if (confirmMode.value === 'delete') {
     const name = deletingSession.value?.title ?? '该会话'
+    const note = deletingSession.value?.toolId === 'antigravity' ? antigravityDeleteNote : ''
     return {
       title: '删除会话',
-      body: `删除「${name}」后，磁盘上的对话也会删掉，不能再打开。若终端正开着，会先关掉。`,
+      body: `删除「${name}」后，磁盘上的对话也会删掉，不能再打开。若终端正开着，会先关掉。${note}`,
       action: '删除会话'
     }
   }
@@ -734,9 +733,10 @@ const confirmCopy = () => {
       .map((title) => `「${title}」`)
       .join('、')
     const extra = titles.length > 5 ? ` 等 ${titles.length} 个` : ''
+    const note = deletingMany.value.some(item => item.toolId === 'antigravity') ? antigravityDeleteNote : ''
     return {
       title: '批量删除会话',
-      body: `将从磁盘删除 ${preview}${extra}。对话记录会一并去掉，不能再打开。正在运行的终端会先关掉。`,
+      body: `将从磁盘删除 ${preview}${extra}。对话记录会一并去掉，不能再打开。正在运行的终端会先关掉。${note}`,
       action: `删除 ${titles.length} 个`
     }
   }

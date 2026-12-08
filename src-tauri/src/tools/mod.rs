@@ -227,7 +227,7 @@ pub fn delete_session(
         ToolId::Claude => claude::delete_session(session_id, cwd),
         ToolId::Pi => pi::delete_session(cwd, session_id),
         ToolId::Omp => omp::delete_session(cwd, session_id, settings),
-        ToolId::Antigravity => Err("请在 Antigravity 终端中用 /resume 删除会话。".into()),
+        ToolId::Antigravity => antigravity::delete_session(cwd, session_id, settings),
         ToolId::Dsh => dsh::delete_session(cwd, session_id),
     }
 }

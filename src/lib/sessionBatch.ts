@@ -5,9 +5,8 @@ export function sessionSelectKey(toolId: string, sessionId: string) {
   return `${toolId}:${sessionId}`
 }
 
-/** Antigravity history, DeepSeek's fixed entry and pending rows lack a disk delete action. */
 export function canPhysicallyDeleteSession(toolId: string, sessionId: string) {
-  return toolId !== 'antigravity' && !isFixedDshSession(toolId, sessionId) && !isPendingSessionId(sessionId)
+  return !isFixedDshSession(toolId, sessionId) && !isPendingSessionId(sessionId)
 }
 
 export function toggleSessionKey(keys: readonly string[], key: string) {

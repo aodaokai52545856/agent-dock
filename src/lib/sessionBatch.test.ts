@@ -14,6 +14,8 @@ import {
   toggleVisibleSelection
 } from './sessionBatch.ts'
 
+const antigravityId = '42424242-1234-4321-8123-123456789abc'
+
 function test(name: string, fn: () => void) {
   fn()
   console.log(`ok ${name}`)
@@ -26,7 +28,8 @@ test('only on-disk sessions can be batch deleted', () => {
   assert.equal(canPhysicallyDeleteSession('pi', 's1'), true)
   assert.equal(canPhysicallyDeleteSession('opencode', 's1'), true)
   assert.equal(canPhysicallyDeleteSession('dsh', DSH_FIXED_SESSION_ID), false)
-  assert.equal(canPhysicallyDeleteSession('antigravity', 'agy-session'), false)
+  assert.equal(canPhysicallyDeleteSession('antigravity', antigravityId), true)
+  assert.equal(canPhysicallyDeleteSession('antigravity', pendingSessionId('pty-2')), false)
   assert.equal(canPhysicallyDeleteSession('grokbuild', pendingSessionId('pty-1')), false)
 })
 
@@ -34,14 +37,15 @@ test('select all covers the visible deletable rows and can clear them', () => {
   const rows = [
     { toolId: 'dsh', id: DSH_FIXED_SESSION_ID },
     { toolId: 'grokbuild', id: 's1' },
-    { toolId: 'opencode', id: 's3' }
+    { toolId: 'opencode', id: 's3' },
+    { toolId: 'antigravity', id: antigravityId }
   ]
   const visible = deletableSessionKeys(rows)
-  assert.deepEqual(visible, ['grokbuild:s1', 'opencode:s3'])
+  assert.deepEqual(visible, ['grokbuild:s1', 'opencode:s3', `antigravity:${antigravityId}`])
   const picked = toggleVisibleSelection([], visible)
   assert.equal(allKeysSelected(picked, visible), true)
   assert.deepEqual(toggleVisibleSelection(picked, visible), [])
-  assert.deepEqual(toggleSessionKey(picked, 'grokbuild:s1'), ['opencode:s3'])
+  assert.deepEqual(toggleSessionKey(picked, 'grokbuild:s1'), ['opencode:s3', `antigravity:${antigravityId}`])
 })
 
 test('a session that left the list drops out of the selection', () => {

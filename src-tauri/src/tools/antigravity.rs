@@ -1,4 +1,5 @@
-use super::{matches_cwd, truncate_title, RenameKind, SessionRow, ToolId};
+use super::{matches_cwd, resolve_binary, truncate_title, RenameKind, SessionRow, ToolId};
+use crate::{platform, state::AppSettings};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
@@ -6,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tauri::Url;
@@ -13,13 +15,20 @@ use uuid::Uuid;
 
 const CLI_APP_DATA: &str = "antigravity-cli";
 
+fn data_root() -> Option<PathBuf> {
+    Some(dirs::home_dir()?.join(".gemini").join(CLI_APP_DATA))
+}
+
 pub(crate) fn find_session_transcript(cwd: &str, id: &str) -> Option<PathBuf> {
-    let root = dirs::home_dir()?.join(".gemini").join(CLI_APP_DATA);
-    find_transcript_in(&root, cwd, id)
+    find_transcript_in(&data_root()?, cwd, id)
+}
+
+fn project_has_session(root: &Path, cwd: &str, id: &str) -> bool {
+    canonical_id(id) && list_sessions_in(root, cwd).iter().any(|row| row.id == id)
 }
 
 fn find_transcript_in(root: &Path, cwd: &str, id: &str) -> Option<PathBuf> {
-    if !canonical_id(id) || !list_sessions_in(root, cwd).iter().any(|row| row.id == id) {
+    if !project_has_session(root, cwd, id) {
         return None;
     }
     transcript_path(&root.join("brain").canonicalize().ok()?, id)
@@ -35,25 +44,76 @@ pub(crate) fn transcript_path(canonical_brain: &Path, id: &str) -> Option<PathBu
 }
 
 pub fn list_sessions(cwd: &str) -> Result<Vec<SessionRow>, String> {
-    let Some(home) = dirs::home_dir() else {
+    let Some(root) = data_root() else {
         return Ok(Vec::new());
     };
-    Ok(list_sessions_in(
-        &home.join(".gemini").join(CLI_APP_DATA),
-        cwd,
-    ))
+    Ok(list_sessions_in(&root, cwd))
+}
+
+pub fn delete_session(cwd: &str, id: &str, settings: &AppSettings) -> Result<(), String> {
+    let root = data_root().ok_or("找不到 Antigravity 会话目录")?;
+    let mut agy = Command::new(resolve_binary(ToolId::Antigravity, settings)?);
+    platform::prepare_command(&mut agy);
+    platform::apply_no_window(&mut agy);
+    delete_session_in(&root, cwd, id, agy)
+}
+
+fn delete_session_in(root: &Path, cwd: &str, id: &str, mut agy: Command) -> Result<(), String> {
+    // agy accepts prefixes and searches across projects. Dock only deletes an exact project row.
+    if !project_has_session(root, cwd, id) {
+        return Err("当前项目中找不到这个 Antigravity 会话，请刷新会话列表。".into());
+    }
+    let output = agy
+        .args(["conversations", "clean", "--yes", id])
+        .current_dir(cwd)
+        .output()
+        .map_err(|err| format!("无法启动 Antigravity CLI：{err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = stderr
+            .lines()
+            .chain(stdout.lines())
+            .find(|line| !line.trim().is_empty())
+            .map(|line| truncate_title(line, 240))
+            .unwrap_or_else(|| output.status.to_string());
+        return Err(format!(
+            "Antigravity 删除失败（{detail}）。请确认当前 CLI 支持 conversations clean。"
+        ));
+    }
+    // clean exits successfully even when an active conversation or subagent was skipped.
+    let conversations = root.join("conversations");
+    for extension in ["db", "pb"] {
+        let file = conversations.join(format!("{id}.{extension}"));
+        if file
+            .try_exists()
+            .map_err(|err| format!("无法核实 Antigravity 删除结果：{err}"))?
+        {
+            return Err(
+                "Antigravity 未删除该会话。请关闭占用它或其子会话的其他窗口后重试。".into(),
+            );
+        }
+    }
+    if project_has_session(root, cwd, id) {
+        return Err("Antigravity 仍列有该会话，请在终端使用 /resume 查看。".into());
+    }
+    Ok(())
 }
 
 fn list_sessions_in(root: &Path, cwd: &str) -> Vec<SessionRow> {
     let cache = read_cache(&root.join("cache").join("conversation_metadata.json"));
-    let mut pending: HashSet<String> = fs::read_dir(root.join("conversations"))
+    let files = fs::read_dir(root.join("conversations"));
+    let files_available = files.is_ok();
+    let mut pending: HashSet<String> = files
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let id = name.strip_suffix(".db")?;
+            let id = name
+                .strip_suffix(".db")
+                .or_else(|| name.strip_suffix(".pb"))?;
             canonical_id(id).then(|| id.to_owned())
         })
         .collect();
@@ -62,8 +122,8 @@ fn list_sessions_in(root: &Path, cwd: &str) -> Vec<SessionRow> {
     let (mut rows, indexed) = database.unwrap_or_default();
     pending.retain(|id| !indexed.contains(id));
     for (id, entry) in cache.conversations {
-        // With a healthy index, recover only conversations that still exist on disk.
-        if database_available && !pending.contains(&id) {
+        // agy clean can leave stale cache entries even when there is no summaries database.
+        if (database_available || files_available) && !pending.contains(&id) {
             continue;
         }
         if hidden_entry(&entry) {
@@ -307,6 +367,75 @@ mod tests {
     const WORKSPACE_URI: &str = "file:///projects/dock%20dev";
     #[cfg(not(windows))]
     const WORKSPACE: &str = "/projects/dock dev";
+
+    #[test]
+    fn clean_uses_the_exact_project_id_and_checks_that_the_session_disappeared() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let cwd = root.to_str().unwrap();
+        let conversations = root.join("conversations");
+        fs::create_dir(&conversations).unwrap();
+        let cache = root.join("cache");
+        fs::create_dir(&cache).unwrap();
+        let summary = |path: &Path| {
+            json!({"summary": {
+                "AppDataDir": CLI_APP_DATA, "WorkspaceURIs": [Url::from_directory_path(path).unwrap().as_str()]
+            }})
+        };
+        // clean leaves this cache behind. Both .db and legacy .pb histories can be listed from it.
+        fs::write(cache.join("conversation_metadata.json"), json!({"conversations": {
+            (RECENT): summary(root), (OLDER): summary(root), (FOREIGN): summary(&root.join("other"))
+        }}).to_string()).unwrap();
+        for name in [
+            format!("{RECENT}.db"),
+            format!("{OLDER}.pb"),
+            format!("{FOREIGN}.db"),
+        ] {
+            fs::write(conversations.join(name), []).unwrap();
+        }
+
+        #[cfg(windows)]
+        let (name, script) = (
+            "agy.cmd",
+            r#"@echo off
+if not "%1 %2 %3"=="conversations clean --yes" exit /b 7
+if exist busy exit /b 0
+move "conversations\%4.db" "%4.cleaned" >nul
+"#,
+        );
+        #[cfg(not(windows))]
+        let (name, script) = (
+            "agy",
+            r#"#!/bin/sh
+[ "$1 $2 $3" = "conversations clean --yes" ] || exit 7
+[ -f busy ] || mv "conversations/$4.db" "$4.cleaned"
+"#,
+        );
+        let bin = root.join(name);
+        fs::write(&bin, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let delete = |id| delete_session_in(root, cwd, id, Command::new(&bin));
+        for invalid in [FOREIGN, &RECENT[..8], "--older-than"] {
+            assert!(delete(invalid).unwrap_err().contains("当前项目"));
+        }
+        let busy = root.join("busy");
+        fs::write(&busy, []).unwrap();
+        assert!(delete(RECENT).unwrap_err().contains("占用"));
+        fs::remove_file(busy).unwrap();
+        delete(RECENT).unwrap();
+        assert!(conversations.join(format!("{FOREIGN}.db")).is_file());
+        assert_eq!(
+            list_sessions_in(root, cwd)
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            [OLDER]
+        );
+    }
 
     #[test]
     fn transcript_lookup_uses_project_history_and_prefers_the_full_log() {
