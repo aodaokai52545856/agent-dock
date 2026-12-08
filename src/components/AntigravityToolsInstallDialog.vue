@@ -98,7 +98,7 @@ function close() {
 
 <template>
   <div v-if="open" class="ad-mask" @click.self="close">
-    <div v-modal="close" class="ad-dialog dialog" role="dialog" aria-modal="true" aria-labelledby="agy-tools-install-title">
+    <div v-modal="close" class="ad-dialog ad-dialog--frame dialog" role="dialog" aria-modal="true" aria-labelledby="agy-tools-install-title">
       <header class="dialog-header">
         <div>
           <h2 id="agy-tools-install-title">下载安装 Antigravity Tools</h2>
@@ -157,6 +157,7 @@ function close() {
 <style scoped>
 .dialog {
   width: 560px;
+  --ad-frame-h: 420px;
   background: var(--ad-float-solid);
   backdrop-filter: none;
   overflow-y: auto;

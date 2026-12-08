@@ -170,7 +170,7 @@ function openManager() {
   <div v-if="open" class="ad-mask account-mask" @click.self="close">
     <section
       v-modal="close"
-      class="ad-dialog account-dialog"
+      class="ad-dialog ad-dialog--frame account-dialog"
       role="dialog"
       aria-modal="true"
       aria-labelledby="antigravity-accounts-title"
@@ -313,6 +313,7 @@ function openManager() {
   display: flex;
   flex-direction: column;
   width: 880px;
+  --ad-frame-h: 600px;
   padding: 0;
   overflow: hidden;
   background: var(--ad-float-solid);

@@ -135,7 +135,8 @@ async function submit() {
 </template>
 
 <style scoped>
-.pt-dialog.pt-import-dialog { width: min(528px, 100%); max-height: min(84vh, 680px); }
+.pt-dialog.pt-import-dialog { width: min(528px, 100%); height: min(84vh, 600px); max-height: min(84vh, 680px); }
+.pt-import-dialog > .pt-dialog-body { flex: 1 1 auto; }
 .pt-import-heading, .pt-file-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pt-import-dialog header .pt-import-back, .pt-import-dialog header .pt-import-close { display: grid; place-content: center; width: 28px; height: 28px; padding: 0; flex: none; }
 .pt-import-back :deep(svg) { transform: rotate(180deg); }

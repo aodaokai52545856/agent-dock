@@ -119,7 +119,7 @@ function submit() {
 <template>
   <div v-if="open" class="ad-mask" @click.self="emit('close')">
     <div
-      class="ad-dialog dialog"
+      class="ad-dialog ad-dialog--frame dialog"
       v-modal="() => emit('close')"
       role="dialog"
       aria-modal="true"
@@ -221,6 +221,7 @@ function submit() {
 .dialog {
   max-height: calc(100vh - 48px);
   overflow-y: auto;
+  --ad-frame-h: 620px;
   width: 420px;
   max-width: calc(100vw - 48px);
 }

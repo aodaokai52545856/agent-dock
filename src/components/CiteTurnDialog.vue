@@ -92,7 +92,7 @@ function roleLabel(role: string) {
 
 <template>
   <div v-if="open" class="ad-mask" @click.self="emit('close')">
-    <div v-modal="() => emit('close')" class="ad-dialog dialog" role="dialog" aria-modal="true" aria-label="引用片段">
+    <div v-modal="() => emit('close')" class="ad-dialog ad-dialog--frame dialog" role="dialog" aria-modal="true" aria-label="引用片段">
       <header>
         <div>
           <h2>引用片段</h2>
@@ -101,13 +101,13 @@ function roleLabel(role: string) {
         <button type="button" class="btn btn-ghost btn-small" @click="emit('close')">关闭</button>
       </header>
 
-      <div v-if="status === 'loading'" class="state muted">正在读取对话</div>
-      <div v-else-if="status === 'error'" class="state">
+      <div v-if="status === 'loading'" class="state muted ad-frame-fill">正在读取对话</div>
+      <div v-else-if="status === 'error'" class="state ad-frame-fill">
         <p>{{ error }}</p>
         <button type="button" class="btn btn-ghost btn-small" @click="load">重试</button>
       </div>
-      <div v-else-if="status === 'empty'" class="state muted">这个会话还没有可引用的用户或助手回合。</div>
-      <ul v-else class="turns">
+      <div v-else-if="status === 'empty'" class="state muted ad-frame-fill">这个会话还没有可引用的用户或助手回合。</div>
+      <ul v-else class="turns ad-frame-fill">
         <li v-for="turn in turns" :key="turn.id">
           <button
             type="button"
@@ -146,6 +146,7 @@ function roleLabel(role: string) {
 .dialog {
   width: 640px;
   max-width: calc(100vw - 48px);
+  --ad-frame-h: 600px;
   max-height: calc(100vh - 48px);
   display: flex;
   flex-direction: column;
@@ -184,7 +185,6 @@ h2 {
 .turns {
   flex: 1;
   min-height: 160px;
-  max-height: 360px;
   overflow: auto;
   margin: 0 0 16px;
   padding: 0;

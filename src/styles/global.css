@@ -271,6 +271,36 @@ input[type='range']:focus {
   animation: ad-rise var(--ad-pane-fade) ease;
 }
 
+/*
+ * Dialogs whose content changes while open (switching accounts, loading lists, picking a tool,
+ * install steps) keep one roomy frame instead of resizing. The size is set per dialog with
+ * --ad-frame-w / --ad-frame-h; .ad-frame-fill marks the part that scrolls, and the last
+ * footer or action row stays pinned to the bottom.
+ */
+.ad-dialog--frame {
+  display: flex;
+  flex-direction: column;
+  width: var(--ad-frame-w, 664px);
+  height: min(var(--ad-frame-h, 560px), calc(100vh - 48px));
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+}
+
+.ad-dialog--frame > * {
+  flex-shrink: 0;
+}
+
+.ad-dialog--frame > .ad-frame-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ad-dialog--frame > :is(footer, .actions):last-child {
+  margin-top: auto;
+}
+
 .ad-dialog h2,
 .ad-drawer h2 {
   font-weight: 600;

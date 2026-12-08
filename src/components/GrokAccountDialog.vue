@@ -106,7 +106,7 @@ async function removeAccount() {
 
 <template>
   <div v-if="open" class="ad-mask" @click.self="emit('close')">
-    <div v-modal="() => emit('close')" class="ad-dialog dialog" role="dialog" aria-modal="true" aria-label="Grok 账号">
+    <div v-modal="() => emit('close')" class="ad-dialog ad-dialog--frame dialog" role="dialog" aria-modal="true" aria-label="Grok 账号">
       <header>
         <div>
           <h2>Grok 账号</h2>
@@ -136,7 +136,7 @@ async function removeAccount() {
       <p v-if="error" class="field-error">{{ error }}</p>
       <p v-if="!api.isTauri" class="hint">浏览器预览无法管理本机账号，请在桌面端使用。</p>
 
-      <section>
+      <section class="ad-frame-fill">
         <p class="kicker">已保存</p>
         <p v-if="busy === 'load'" class="muted">正在读取账号…</p>
         <p v-else-if="!data.accounts.length" class="muted">还没有保存的账号。登录后点「保存当前」，再登录新号即可来回切。</p>
@@ -183,6 +183,7 @@ async function removeAccount() {
 .dialog {
   width: 664px;
   max-width: calc(100vw - 48px);
+  --ad-frame-h: 560px;
   max-height: calc(100vh - 48px);
   overflow: auto;
 }

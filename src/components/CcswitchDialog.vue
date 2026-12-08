@@ -227,7 +227,7 @@ function close() {
 
 <template>
   <div v-if="open" class="ad-mask" @click.self="close">
-    <div v-modal="close" class="ad-dialog dialog" role="dialog" aria-modal="true" aria-label="CC Switch">
+    <div v-modal="close" class="ad-dialog ad-dialog--frame dialog" role="dialog" aria-modal="true" aria-label="CC Switch">
       <header>
         <div>
           <h2>CC Switch</h2>
@@ -310,6 +310,7 @@ function close() {
 .dialog {
   width: 640px;
   max-width: calc(100vw - 48px);
+  --ad-frame-h: 600px;
   max-height: calc(100vh - 48px);
   overflow: auto;
 }

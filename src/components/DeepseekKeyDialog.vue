@@ -135,7 +135,7 @@ function openPlatform() {
 
 <template>
   <div v-if="open" class="ad-mask" @click.self="emit('close')">
-    <div v-modal="() => emit('close')" class="ad-dialog dialog" role="dialog" aria-modal="true" aria-label="DeepSeek Key">
+    <div v-modal="() => emit('close')" class="ad-dialog ad-dialog--frame dialog" role="dialog" aria-modal="true" aria-label="DeepSeek Key">
       <header>
         <div>
           <h2>DeepSeek Key</h2>
@@ -166,7 +166,7 @@ function openPlatform() {
       <p v-if="error" class="field-error">{{ error }}</p>
       <p v-if="data.status.envBlocks" class="field-error">系统环境变量里已有 Key，会盖过这里的切换。</p>
 
-      <section>
+      <section class="ad-frame-fill">
         <p class="kicker">已保存 {{ rows.length ? `(${rows.length})` : '' }}</p>
         <p v-if="busy === 'load'" class="muted">正在读取…</p>
         <p v-else-if="showEmpty" class="muted">还没有 Key。添加后会出现在这份列表里，可切换、删除。</p>
@@ -222,6 +222,7 @@ function openPlatform() {
 .dialog {
   width: 664px;
   max-width: calc(100vw - 48px);
+  --ad-frame-h: 560px;
   max-height: calc(100vh - 48px);
   overflow: auto;
 }
