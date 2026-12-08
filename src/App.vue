@@ -71,6 +71,7 @@ import {
   saveProject,
   selectProject,
   selectedProject,
+  setSessionToolFilter,
   setToolProbes,
   showToast,
   store,
@@ -521,6 +522,7 @@ async function openSession(sessionId?: string, toolId?: ToolId, profileId?: stri
       (target.action === 'bind-and-switch' && await bindLiveSession(target.ptyId, target.sessionId, session?.title))) {
     const existing = store.live.find((item) => item.ptyId === target.ptyId)
     if (!existing || !stillSelected()) return
+    if (!sessionId) void setSessionToolFilter(tool)
     if (existing.ptyId === store.activePtyId && target.action === 'switch') return
     rememberOpened(existing)
     await finishPaneReady()
@@ -564,7 +566,10 @@ async function openSession(sessionId?: string, toolId?: ToolId, profileId?: stri
       url: opened.url ?? null
     }, stillSelected())
     if (!target.sessionId) watchPendingSession(opened.ptyId)
-    if (stillSelected()) await finishPaneReady()
+    if (stillSelected()) {
+      if (!sessionId) void setSessionToolFilter(tool)
+      await finishPaneReady()
+    }
   } catch (err) {
     showToast(err instanceof Error ? err.message : String(err))
   } finally {
@@ -611,7 +616,9 @@ async function onCreateSession(payload: { projectId: string; toolId: ToolId; pro
   newSessionOpen.value = false
   store.selectedTool = payload.toolId
   if (store.selectedProjectId !== payload.projectId) {
+    const request = openRequest
     await selectProject(payload.projectId)
+    if (request !== openRequest || store.selectedProjectId !== payload.projectId) return
   }
   await openSession(payload.sessionId, payload.toolId, payload.profileId, payload.ompMode)
 }

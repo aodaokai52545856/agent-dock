@@ -190,7 +190,11 @@ test('opening a listed session does not rescan or retarget the sidebar filter', 
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'openSession')
   assert.ok(declaration, 'openSession must exist')
   const open = declaration.getText(source)
-  assert.doesNotMatch(open, /setSessionToolFilter/)
+  const retargets = open.match(/^.*setSessionToolFilter.*$/gm) ?? []
+  assert.ok(
+    retargets.every(line => /if \(!sessionId\)/.test(line)),
+    'Only a brand-new session may retarget the sidebar filter'
+  )
   assert.doesNotMatch(open, /refreshSessions/)
   assert.doesNotMatch(open, /正在切换会话/)
 })
