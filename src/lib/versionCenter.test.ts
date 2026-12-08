@@ -74,6 +74,7 @@ await test('OMP pending update survives remount without replacing the client ins
   const center=createVersionCenter(f.backend);await center.check('omp');await center.sync();center.close();center.open('')
   assert.equal(center.state.rows.find(row=>row.toolId==='omp')?.localVersion,'1.0')
   assert.equal(center.state.snapshot.readyTools?.omp,'18.16.0')
+  assert.equal(center.updatable.value.some(row => row.toolId === 'omp'), false)
   assert.equal(center.state.snapshot.readyVersion,'0.1.20')
   assert.equal(center.appReady.value,true)
   const remount=createVersionCenter(f.backend);await remount.sync()
@@ -90,6 +91,7 @@ await test('closing and reopening retains checks, proxy, queued jobs and busy gu
   center.close(); center.open('http://default-proxy')
   assert.equal(center.busy.value, true)
   assert.equal(center.state.rows[0]!.localVersion, '1.0')
+  assert.ok(center.state.lastCheckedAt)
   assert.equal(center.state.proxyUrl, 'http://chosen-proxy')
   gate.resolve(snap(1, [task('running'), task('queued', { id: 'second', target: 'kimi' })])); await start
   center.close(); center.open('another')
@@ -168,6 +170,7 @@ await test('failed refresh preserves previously detected versions and sends an e
   assert.equal(proxy, '')
   assert.equal(center.state.rows.find(row => row.toolId === 'claude')?.localVersion, '1.0')
   assert.equal(center.state.errors.claude, 'network timeout')
+  assert.equal(center.updatable.value.some(row => row.toolId === 'claude'), false)
 })
 
 await test('ready installer remains visible even if its history row has been trimmed', async () => {

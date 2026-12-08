@@ -502,6 +502,7 @@ export async function listToolVersions(proxyUrl?: string, toolId?: ToolId): Prom
       { toolId: 'grokbuild', name: 'Grok Build', found: true, path: 'C:\\Users\\me\\.grok\\bin\\grok.exe', localVersion: '1.0.25', latestVersion: '1.0.25', compare: '已是最新' },
       { toolId: 'kimi', name: 'Kimi', found: true, path: 'C:\\Users\\me\\.kimi-code\\bin\\kimi.exe', localVersion: '0.34.0', latestVersion: '0.42.0', compare: '可更新' },
       { toolId: 'claude', name: 'Claude Code', found: true, path: 'C:\\Users\\me\\.local\\bin\\claude.exe', localVersion: '2.1.269', latestVersion: '2.1.269', compare: '已是最新' },
+      { toolId: 'omp', name: 'OMP', found: false, localVersion: '未安装', latestVersion: '-', compare: '未安装' },
       { toolId: 'pi', name: 'Pi', found: false, localVersion: '未安装', latestVersion: '0.85.1', compare: '未安装' },
       { toolId: 'dsh', name: 'DeepSeek Harness', found: false, localVersion: '未安装', latestVersion: '0.1.0', compare: '未安装' },
       { toolId: 'antigravity', name: 'Antigravity', found: false, localVersion: '未安装', latestVersion: '-', compare: '未安装' }

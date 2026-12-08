@@ -254,7 +254,7 @@ test('grey accents fall back to one shared signal colour per theme', () => {
 test('pages read colours from shared tokens instead of private palettes', () => {
   const dir = dirname(fileURLToPath(import.meta.url))
   const hex = /#[0-9a-fA-F]{3,8}\b/
-  for (const file of ['document-reader.css']) {
+  for (const file of ['version-center.css', 'document-reader.css']) {
     const css = readFileSync(join(dir, '../styles', file), 'utf8')
     assert.doesNotMatch(css, hex, file)
     assert.doesNotMatch(css, /rgba?\(\s*\d/, file)

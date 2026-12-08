@@ -29,6 +29,7 @@ export function createVersionCenter(backend: Backend) {
     app: { localVersion: '', latestVersion: '-', compare: '未检测', kind: '', kindLabel: '', assetName: '', htmlUrl: '' } as AppUpdateInfo,
     rows: seedVersionRows(),
     checking: {} as Record<string, boolean>,
+    lastCheckedAt: null as number | null,
     errors: {} as Record<string, string>,
     proxyUrl: '', proxyInitialized: false, panelOpen: false, starting: false, error: '', syncError: '', unread: false,
     snapshot: { revision: 0, batchId: '', readyVersion: null, tasks: [] } as VersionTaskSnapshot
@@ -42,7 +43,9 @@ export function createVersionCenter(backend: Backend) {
   const batch = computed(() => state.snapshot.tasks.filter(task => task.batchId === state.snapshot.batchId))
   const finished = computed(() => batch.value.filter(task => !taskRunning(task)).length)
   const active = computed(() => batch.value.find(task => task.status === 'running') || batch.value.find(task => task.status === 'queued'))
-  const updatable = computed(() => state.rows.filter(row => row.compare === '可更新' && canUpgradeTool(row)))
+  const updatable = computed(() => state.rows.filter(row =>
+    row.compare === '可更新' && !state.snapshot.readyTools?.[row.toolId] && !state.errors[row.toolId] && canUpgradeTool(row)
+  ))
   const appReady = computed(() => Boolean(state.snapshot.readyVersion))
 
   function accept(snapshot: VersionTaskSnapshot) {
@@ -115,7 +118,10 @@ export function createVersionCenter(backend: Backend) {
         state.rows = patchVersionRow(state.rows, row)
       }
     } catch (error) { state.errors[id] = message(error) }
-    finally { state.checking[id] = false }
+    finally {
+      state.lastCheckedAt = Date.now()
+      state.checking[id] = false
+    }
   }
   async function check(target: ToolId | 'app' | 'all') {
     if (busy.value) return

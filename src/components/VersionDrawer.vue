@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import * as api from '../lib/api'
+import { hostOs } from '../lib/platform'
 import { store, showToast } from '../lib/store'
 import { toolLabel, TOOL_OFFICIAL_URLS, type ToolId, type ToolVersionInfo, type VersionTask } from '../lib/types'
 import { canUninstallTool, canUpgradeTool, taskRunning, toolInstalled } from '../lib/versionCenter'
 import { versionCenter } from '../lib/versionService'
-import ToolMark from './ToolMark.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
+import Icon from './PostToolIcon.vue'
+import ToolMark from './ToolMark.vue'
+import VersionNetworkSettings from './VersionNetworkSettings.vue'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -18,6 +21,7 @@ const installConfirm = ref(false)
 const ompApplyConfirm = ref(false)
 const helpOpen = ref(false)
 const appIcon = new URL('../../src-tauri/icons/128x128.png', import.meta.url).href
+const platformName = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }[hostOs]
 const checking = computed(() => Object.values(state.checking).some(Boolean))
 const history = computed(() => [...state.snapshot.tasks].reverse())
 const failedCount = computed(() => batch.value.filter(task => task.status === 'failed').length)
@@ -25,27 +29,34 @@ const batchReady = computed(() => batch.value.some(task => task.status === 'read
 const progress = computed(() => active.value?.total
   ? Math.min(100, active.value.downloaded / active.value.total * 100)
   : batch.value.length ? finished.value / batch.value.length * 100 : 0)
+const lastCheckTime = computed(() => state.lastCheckedAt
+  ? new Date(state.lastCheckedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  : '')
 
 watch(() => props.open, open => {
   if (open) versionCenter.open(store.settings.defaultProxyUrl || '')
-  else { versionCenter.close(); pendingUninstall.value = null; installConfirm.value = false }
+  else {
+    versionCenter.close()
+    pendingUninstall.value = null
+    installConfirm.value = false
+    ompApplyConfirm.value = false
+  }
 }, { immediate: true })
 
-const lastTask = (target: string) => history.value.find(task => task.target === target)
-const canRunUpgrade = (row: ToolVersionInfo) => canUpgradeTool(row, store.probes?.[row.toolId]?.found)
-const targetLabel = (target: string) => target === 'app' ? 'Agent Dock' : toolLabel(target as ToolId)
+const lastTask = (target: VersionTask['target']) => history.value.find(task => task.target === target)
+const targetLabel = (target: VersionTask['target']) => target === 'app' ? 'Agent Dock' : toolLabel(target)
 const taskLabel = (task: VersionTask) => ({ upgrade: task.target === 'antigravity' ? '升级' : '安装 / 升级', uninstall: '卸载', download: '下载更新', apply: '安装更新' })[task.action]
-const bytes = (value: number) => `${(value / 1024 / 1024).toFixed(1)} MB`
-const displayVersion = (value: string) => !value || value === '—' ? '—' : value
+const taskState = { queued: '等待执行', running: '进行中', succeeded: '已完成', failed: '执行失败', ready: '已准备好' }
+const bytes = (value: number) => (value / 1024 / 1024).toFixed(1) + ' MB'
+const displayVersion = (value?: string | null) => !value || value === '-' || value === '未安装' ? '—' : value
 const taskTime = (task: VersionTask) => task.startedAt || task.finishedAt
 function elapsed(task: VersionTask) {
   if (!task.startedAt) return '等待执行'
   const seconds = Math.max(0, Math.floor((Date.now() - task.startedAt) / 1000))
   return seconds >= 60 ? `已运行 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `已运行 ${seconds} 秒`
 }
-function statusLabel(target: string, compare: string) {
+function statusLabel(target: VersionTask['target'], compare: string, task?: VersionTask) {
   if (state.checking[target]) return '检测中'
-  const task = lastTask(target)
   if (task && taskRunning(task)) return task.status === 'queued' ? '等待执行' : task.stage
   if (state.snapshot.readyTools?.[target]) return '待应用'
   if (target === 'app' && appReady.value) return '待安装'
@@ -55,16 +66,66 @@ function statusLabel(target: string, compare: string) {
 }
 function statusClass(label: string) {
   if (label.includes('失败') || label === '未通过检查') return 'status-error'
-  if (label === '已是最新' || label === '已完成') return 'status-ok'
-  if (label === '可更新' || label === '待安装') return 'status-update'
+  if (['已是最新', '新于远端', '已完成'].includes(label)) return 'status-ok'
+  if (['可更新', '待安装', '待应用', '已准备好', '进行中', '检测中'].includes(label)) return 'status-update'
   return ''
 }
-function actionLabel(row: ToolVersionInfo) {
+
+const appTask = computed(() => lastTask('app'))
+const clientStatus = computed(() => statusLabel('app', state.app.compare, appTask.value))
+const latestAppVersion = computed(() => displayVersion(state.app.latestVersion) === '—'
+  ? displayVersion(state.snapshot.readyVersion) : state.app.latestVersion)
+const clientAction = computed(() => {
+  if (appReady.value) return { label: '安装更新', icon: 'download', run: () => { installConfirm.value = true } }
+  if (state.errors.app || ['未检测', '待检测', '检测失败', '无法对比'].includes(state.app.compare)) {
+    return { label: state.errors.app ? '重新检测' : '检测更新', icon: 'refresh', run: () => versionCenter.check('app') }
+  }
+  if (state.app.compare === '可更新') return { label: '下载更新', icon: 'download', run: () => versionCenter.start(['app'], 'download') }
+  return { label: state.app.compare, icon: 'check' }
+})
+const clientNote = computed(() => {
+  if (appReady.value) return `版本 ${state.snapshot.readyVersion} 已下载，可选择安装时间。`
+  if (clientStatus.value === '可更新') return '下载后可选择安装时间。'
+  if (clientStatus.value === '未检测') return '检测后可查看最新版本。'
+  return clientStatus.value === clientAction.value.label ? '' : clientStatus.value
+})
+
+type ToolControl = { kind: 'check' | 'manage' | 'guide' | 'retry'; label: string; run: () => unknown }
+function manageTool(row: ToolVersionInfo): ToolControl {
+  const id = row.toolId
+  if (state.snapshot.readyTools?.[id] && id === 'omp') {
+    return { kind: 'manage', label: '应用更新', run: () => { ompApplyConfirm.value = true } }
+  }
+  if (!canUpgradeTool(row, store.probes?.[id]?.found)) {
+    return { kind: 'guide', label: '安装指南', run: () => api.openExternal(TOOL_OFFICIAL_URLS[id]) }
+  }
+  return { kind: 'manage', label: id === 'antigravity' || toolInstalled(row) ? '升级' : '安装', run: () => versionCenter.start([id], 'upgrade') }
+}
+function primaryToolAction(row: ToolVersionInfo, manage: ToolControl, task?: VersionTask): ToolControl | undefined {
+  const id = row.toolId
+  if (state.checking[id] || (task && taskRunning(task))) return
+  if (state.snapshot.readyTools?.[id]) return manage
+  if (state.errors[id] || ['未检测', '待检测', '检测失败', '无法对比'].includes(row.compare)) {
+    return { kind: 'check', label: row.compare === '未检测' && !state.errors[id] ? '检测' : '重新检测', run: () => versionCenter.check(id) }
+  }
+  if (task?.status === 'failed') return { kind: 'retry', label: '重试', run: () => retry(task) }
+  if (row.compare === '可更新' || !toolInstalled(row)) return manage
+}
+const toolRows = computed(() => state.rows.map(row => {
   const task = lastTask(row.toolId)
-  if (task && taskRunning(task)) return task.status === 'queued' ? '等待中' : '执行中…'
-  if (state.snapshot.readyTools?.[row.toolId]) return '应用更新'
-  if (row.toolId === 'antigravity') return '升级'
-  return toolInstalled(row) ? '升级' : '安装'
+  const manage = manageTool(row)
+  const status = statusLabel(row.toolId, row.compare, task)
+  return { row, task, status, manage, action: primaryToolAction(row, manage, task) }
+}))
+function compactVersion(row: ToolVersionInfo) {
+  const local = displayVersion(row.localVersion), latest = displayVersion(row.latestVersion)
+  if (local === '—' && latest === '—') return row.compare === '未检测' ? '版本待检测' : '暂无版本信息'
+  if (local === '—') return '最新 ' + latest
+  return latest === '—' || latest === local ? '当前 ' + local : local + ' → ' + latest
+}
+function switchTab(next: 'software' | 'tasks') {
+  tab.value = next
+  document.getElementById('version-' + next + '-tab')?.focus()
 }
 function uninstallBody(row: ToolVersionInfo) {
   const count = store.live.filter(live => live.toolId === row.toolId && live.alive).length
@@ -87,122 +148,163 @@ async function copy(text: string) { showToast(await api.clipboardWrite(text) ? '
 
 <template>
   <div v-if="open" class="ad-mask version-mask" @click.self="emit('close')">
-    <section v-modal="() => emit('close')" class="ad-dialog version-dialog" role="dialog" aria-modal="true" aria-label="版本与更新">
+    <section v-modal="() => emit('close')" class="ad-dialog version-dialog" role="dialog" aria-modal="true" aria-labelledby="version-title">
       <header class="panel-header">
-        <div><h2>版本与更新</h2><p>管理 Agent Dock 和本机命令行工具</p></div>
-        <button type="button" class="btn btn-ghost btn-small" @click="emit('close')">{{ running ? '后台运行' : '关闭' }}</button>
-      </header>
-      <div class="toolbar">
-        <label class="proxy"><span>网络代理</span><input v-model="state.proxyUrl" type="text" :disabled="busy" placeholder="留空直连，例如 http://127.0.0.1:7890" /></label>
-        <div class="toolbar-actions">
-          <button type="button" class="btn btn-ghost btn-small" :disabled="busy" @click="versionCenter.check('all')">{{ checking ? '检测中…' : '全部检测' }}</button>
-          <button type="button" class="btn btn-primary btn-small" :disabled="busy || !updatable.length" @click="versionCenter.start(updatable.map(row => row.toolId), 'upgrade')">升级可用项<span v-if="updatable.length"> ({{ updatable.length }})</span></button>
+        <h2 id="version-title">版本与更新</h2>
+        <nav class="panel-tabs" role="tablist" aria-label="版本管理内容"
+          @keydown.left.prevent="switchTab(tab === 'software' ? 'tasks' : 'software')"
+          @keydown.right.prevent="switchTab(tab === 'software' ? 'tasks' : 'software')"
+          @keydown.home.prevent="switchTab('software')" @keydown.end.prevent="switchTab('tasks')">
+          <button id="version-software-tab" type="button" role="tab" :aria-selected="tab === 'software'"
+            :tabindex="tab === 'software' ? 0 : -1" aria-controls="version-content" @click="tab = 'software'">软件版本</button>
+          <button id="version-tasks-tab" type="button" role="tab" :aria-selected="tab === 'tasks'"
+            :tabindex="tab === 'tasks' ? 0 : -1" aria-controls="version-content" @click="tab = 'tasks'">任务记录</button>
+        </nav>
+        <div class="header-actions">
+          <button type="button" class="vc-button secondary" :disabled="busy" @click="versionCenter.check('all')">
+            <Icon name="refresh" />{{ checking ? '检测中…' : '全部检测' }}
+          </button>
+          <span class="header-divider" aria-hidden="true" />
+          <button type="button" class="icon-button close-button" :aria-label="running ? '后台运行' : '关闭'"
+            :title="running ? '关闭面板，任务将在后台继续运行' : '关闭'" @click="emit('close')"><Icon name="close" /></button>
         </div>
-      </div>
-      <div v-if="!api.isTauri" class="preview-note">浏览器预览 · 安装与升级请在桌面端操作</div>
+      </header>
+
       <div v-if="state.error || state.syncError" class="error-banner" role="alert">
-        <span>{{ state.error || state.syncError }}</span><button v-if="state.syncError" type="button" class="text-btn" @click="versionCenter.sync">刷新进度</button>
+        <span>{{ state.error || state.syncError }}</span>
+        <button v-if="state.syncError" type="button" class="text-btn" @click="versionCenter.sync">刷新进度</button>
       </div>
       <section v-if="batch.length" class="batch-banner" :class="{ 'has-error': failedCount && !running }" aria-label="升级任务进度" aria-live="polite">
         <div class="batch-heading">
           <span class="task-dot" :class="{ pulsing: running }" />
-          <strong>{{ running ? `${targetLabel(active?.target || '')} · ${active?.stage || '等待执行'}` : failedCount ? `${failedCount} 项失败，其余任务已处理` : batchReady ? '更新已准备好，等待应用' : '版本任务已完成' }}</strong>
-          <span class="batch-count">{{ finished }} / {{ batch.length }}</span><button type="button" class="text-btn" @click="tab = 'tasks'">查看任务</button>
+          <strong>{{ running && active ? `${targetLabel(active.target)} · ${active.stage || '等待执行'}` : failedCount ? `${failedCount} 项失败，其余任务已处理` : batchReady ? '更新已准备好，等待应用' : '版本任务已完成' }}</strong>
+          <span class="batch-count">{{ finished }} / {{ batch.length }}</span>
+          <button v-if="tab !== 'tasks'" type="button" class="text-btn" @click="switchTab('tasks')">查看任务</button>
         </div>
-        <div class="progress-track" role="progressbar" :aria-valuenow="Math.round(progress)" :aria-valuemin="0" :aria-valuemax="100" aria-label="任务完成进度"><span :style="{ width: `${progress}%` }" /></div>
-        <div v-if="running" class="progress-note"><span>关闭面板后继续运行，可随时回来查看。</span><span v-if="active?.downloaded">{{ bytes(active.downloaded) }}<template v-if="active.total"> / {{ bytes(active.total) }}</template></span><span v-else-if="active">{{ elapsed(active) }}</span></div>
+        <div class="progress-track" role="progressbar" :aria-valuenow="Math.round(progress)" :aria-valuemin="0" :aria-valuemax="100" aria-label="任务完成进度">
+          <span :style="{ width: progress + '%' }" />
+        </div>
+        <div v-if="running" class="progress-note"><span>关闭面板后任务继续运行。</span>
+          <span v-if="active?.downloaded">{{ bytes(active.downloaded) }}<template v-if="active.total"> / {{ bytes(active.total) }}</template></span>
+          <span v-else-if="active">{{ elapsed(active) }}</span>
+        </div>
       </section>
-      <div class="panel-tabs" role="tablist" aria-label="版本管理内容">
-        <button id="version-software-tab" type="button" role="tab" :aria-selected="tab === 'software'" aria-controls="version-content" @click="tab = 'software'">软件版本</button>
-        <button id="version-tasks-tab" type="button" role="tab" :aria-selected="tab === 'tasks'" aria-controls="version-content" @click="tab = 'tasks'">任务记录<span v-if="history.length">{{ history.length }}</span></button>
-      </div>
-      <div id="version-content" class="panel-content" role="tabpanel" :aria-labelledby="tab === 'software' ? 'version-software-tab' : 'version-tasks-tab'">
-        <template v-if="tab === 'software'">
-          <div class="section-label"><h3>桌面客户端</h3><span>下载完成后，由你选择安装时机</span></div>
-          <article class="client-row">
-            <div class="software-name"><img :src="appIcon" width="32" height="32" alt="" /><div><strong>Agent Dock</strong><span>{{ state.app.kindLabel || '当前桌面客户端' }}</span></div></div>
-            <div class="client-version"><span>当前版本</span><strong>{{ displayVersion(state.appVersion) }}</strong></div>
-            <div class="client-version"><span>最新版本</span><strong>{{ displayVersion(state.app.latestVersion) }}</strong></div>
-            <span class="status" :class="statusClass(statusLabel('app', state.app.compare))">{{ statusLabel('app', state.app.compare) }}</span>
-            <div class="row-actions">
-              <button type="button" class="btn btn-ghost btn-small" :disabled="busy" @click="versionCenter.check('app')">检测</button>
-              <button v-if="appReady" type="button" class="btn btn-primary btn-small" :disabled="busy" @click="installConfirm = true">安装更新</button>
-              <button v-if="appReady && lastTask('app')?.status === 'failed'" type="button" class="text-btn" :disabled="busy" @click="versionCenter.start(['app'], 'download')">重新下载</button>
-              <button v-else type="button" class="btn btn-ghost btn-small" :disabled="busy || state.app.compare !== '可更新'" @click="versionCenter.start(['app'], 'download')">下载更新</button>
+
+      <div id="version-content" class="panel-content" role="tabpanel" :aria-labelledby="'version-' + tab + '-tab'">
+        <div v-if="tab === 'software'" class="software-layout">
+          <aside class="client-rail" aria-labelledby="version-client-title">
+            <div class="client-body">
+              <div class="client-heading">
+                <h3 id="version-client-title">桌面客户端</h3>
+                <button type="button" class="icon-button" :disabled="busy" aria-label="检测桌面客户端" title="检测桌面客户端" @click="versionCenter.check('app')"><Icon name="refresh" /></button>
+              </div>
+              <div class="client-brand">
+                <img :src="appIcon" alt="" width="48" height="48" />
+                <div><strong>Agent Dock</strong><span>{{ state.app.kindLabel || platformName + ' 客户端' }}</span></div>
+              </div>
+              <dl class="release-rail" :class="{ 'has-update': appReady || clientStatus === '可更新' }">
+                <div><dt>当前版本</dt><dd>{{ displayVersion(state.appVersion) }}</dd></div>
+                <div><dt>{{ appReady && displayVersion(state.app.latestVersion) === '—' ? '已下载版本' : '最新版本' }}</dt>
+                  <dd>{{ latestAppVersion }}</dd></div>
+              </dl>
+              <div class="client-actions">
+                <button type="button" class="vc-button secondary client-primary" :disabled="busy || !clientAction.run" @click="clientAction.run?.()">
+                  <Icon :name="clientAction.icon" />{{ state.checking.app ? '检测中…' : clientAction.label }}
+                </button>
+                <button v-if="appReady && appTask?.status === 'failed'" type="button" class="text-btn" :disabled="busy" @click="versionCenter.start(['app'], 'download')">重新下载</button>
+                <p v-if="state.errors.app" class="client-note error-text" role="alert">{{ state.errors.app }}</p>
+                <p v-else-if="clientNote" class="client-note" :class="{ 'error-text': clientStatus === '执行失败' }">{{ clientNote }}</p>
+              </div>
             </div>
-          </article>
-          <div v-if="state.errors.app" class="row-error" role="alert">{{ state.errors.app }} <button type="button" class="text-btn" :disabled="busy" @click="versionCenter.check('app')">重新检测</button></div>
-          <div class="section-label cli-label"><h3>命令行工具</h3><span>{{ state.rows.length }} 个工具 · 路径与环境检查可展开查看</span></div>
-          <div class="table-wrap">
-            <table class="software-table">
-              <thead><tr><th>工具</th><th>当前版本</th><th>最新版本</th><th>状态</th><th class="actions-heading">操作</th></tr></thead>
-              <tbody>
-                <template v-for="row in state.rows" :key="row.toolId">
-                  <tr class="software-row" :class="{ expanded: expanded === row.toolId }">
-                    <td><div class="software-name"><ToolMark :id="row.toolId" /><div><strong>{{ toolLabel(row.toolId) }}</strong><span v-if="state.errors[row.toolId]" class="compact-error" :title="state.errors[row.toolId]">检测失败，可展开详情重试</span><span v-else-if="row.toolId === 'grokbuild' && !canUpgradeTool(row) && row.compare !== '未检测'">请通过官方安装包安装</span></div></div></td>
-                    <td class="version-number">{{ displayVersion(row.localVersion) }}</td><td class="version-number">{{ displayVersion(row.latestVersion) }}</td>
-                    <td><span class="status" :class="statusClass(statusLabel(row.toolId, row.compare))">{{ statusLabel(row.toolId, row.compare) }}</span></td>
-                    <td><div class="row-actions">
-                      <button type="button" class="btn btn-ghost btn-small" :disabled="busy" @click="versionCenter.check(row.toolId)">检测</button>
-                      <button v-if="row.toolId === 'antigravity' && !canRunUpgrade(row)" type="button" class="btn btn-ghost btn-small" @click="api.openExternal(TOOL_OFFICIAL_URLS.antigravity)">安装指南 ↗</button>
-                      <button v-else type="button" class="btn btn-ghost btn-small" :disabled="busy || !canRunUpgrade(row)" @click="state.snapshot.readyTools?.[row.toolId] ? (ompApplyConfirm = true) : versionCenter.start([row.toolId], 'upgrade')">{{ actionLabel(row) }}</button>
-                      <button v-if="row.toolId === 'omp' && state.snapshot.readyTools?.omp && lastTask('omp')?.status === 'failed'" type="button" class="text-btn" :disabled="busy" @click="versionCenter.start(['omp'], 'upgrade')">重新下载</button>
-                      <button type="button" class="text-btn detail-toggle" :aria-label="`${toolLabel(row.toolId)}详情`" :aria-expanded="expanded === row.toolId" @click="expanded = expanded === row.toolId ? '' : row.toolId">详情 <span aria-hidden="true">{{ expanded === row.toolId ? '⌃' : '⌄' }}</span></button>
-                    </div></td>
-                  </tr>
-                  <tr v-if="expanded === row.toolId" class="details-row"><td colspan="5"><div class="tool-details">
-                    <div class="path-line"><span>安装路径</span><code>{{ row.path || '检测后显示安装路径' }}</code><button v-if="row.path" type="button" class="text-btn" @click="copy(row.path)">复制</button></div>
-                    <p v-if="state.errors[row.toolId]" class="row-error">{{ state.errors[row.toolId] }}</p>
-                    <ul v-if="row.checks?.length" class="environment-checks"><li v-for="item in row.checks" :key="item.name"><span class="status" :class="item.ok ? 'status-ok' : 'status-error'">{{ item.ok ? '通过' : '未通过' }}</span><strong>{{ item.name }}</strong><span>{{ item.detail }}</span></li></ul>
-                    <div class="detail-actions"><button type="button" class="text-btn" @click="api.openExternal(TOOL_OFFICIAL_URLS[row.toolId])">官网与安装说明 ↗</button><button v-if="canUninstallTool(row)" type="button" class="text-btn danger-text" :disabled="busy" @click="pendingUninstall = row">卸载命令行</button></div>
-                    <details v-if="lastTask(row.toolId)?.log" class="task-log"><summary>最近一次操作日志</summary><pre>{{ lastTask(row.toolId)?.log }}</pre></details>
-                  </div></td></tr>
-                </template>
-              </tbody>
-            </table>
-          </div>
-        </template>
-        <template v-else>
+            <VersionNetworkSettings v-model="state.proxyUrl" :disabled="busy" />
+          </aside>
+
+          <section class="tool-pane" aria-labelledby="version-tools-title">
+            <div class="section-heading">
+              <h3 id="version-tools-title">命令行工具 <span class="count">{{ toolRows.length }}</span></h3>
+              <button type="button" class="vc-button primary" :disabled="busy || !updatable.length"
+                @click="versionCenter.start(updatable.map(row => row.toolId), 'upgrade')">
+                <Icon name="upload" />{{ updatable.length ? `升级 ${updatable.length} 项` : '暂无可升级项' }}
+              </button>
+            </div>
+            <div class="table-scroll">
+              <table class="software-table" aria-labelledby="version-tools-title">
+                <colgroup><col class="name-col" /><col class="number-col" /><col class="number-col" /><col class="state-col" /><col class="action-col" /></colgroup>
+                <thead><tr><th scope="col">工具</th><th scope="col" class="number-cell">当前版本</th><th scope="col" class="number-cell">最新版本</th><th scope="col" class="state-cell">状态</th><th scope="col" class="action-cell">操作</th></tr></thead>
+                <tbody>
+                  <template v-for="{ row, status, task, action, manage } in toolRows" :key="row.toolId">
+                    <tr class="software-row" :class="{ expanded: expanded === row.toolId }">
+                      <td><div class="software-name"><ToolMark :id="row.toolId" /><div>
+                        <strong>{{ toolLabel(row.toolId) }}</strong><small class="compact-version">{{ compactVersion(row) }}</small>
+                      </div></div></td>
+                      <td class="number-cell" :title="row.localVersion">{{ displayVersion(row.localVersion) }}</td>
+                      <td class="number-cell" :class="{ 'new-version': status === '可更新' }" :title="row.latestVersion">{{ displayVersion(row.latestVersion) }}</td>
+                      <td class="state-cell"><span class="status" :class="statusClass(status)" :title="status">{{ status }}</span></td>
+                      <td class="action-cell"><div class="row-actions">
+                        <button v-if="action" type="button" class="row-action" :class="{ 'update-action': status === '可更新' || status === '待应用' }"
+                          :disabled="busy && action.kind !== 'guide'" @click="action.run()">{{ action.label }}</button>
+                        <button type="button" class="detail-toggle" :aria-expanded="expanded === row.toolId" :aria-label="toolLabel(row.toolId) + '详情'"
+                          :title="toolLabel(row.toolId) + '详情'" @click="expanded = expanded === row.toolId ? '' : row.toolId">
+                          <span v-if="!action">详情</span><Icon name="chevron" />
+                        </button>
+                      </div></td>
+                    </tr>
+                    <tr v-if="expanded === row.toolId" class="details-row"><td colspan="5"><div class="tool-details">
+                      <div class="path-line"><span>安装路径</span><code>{{ row.path || (row.compare === '未安装' ? '尚未安装' : '检测后显示安装路径') }}</code>
+                        <button v-if="row.path" type="button" class="text-btn" @click="copy(row.path)">复制</button>
+                      </div>
+                      <p v-if="state.errors[row.toolId]" class="error-text" role="alert">{{ state.errors[row.toolId] }}</p>
+                      <ul v-if="row.checks?.length" class="environment-checks">
+                        <li v-for="item in row.checks" :key="item.name"><span :class="item.ok ? 'status-ok' : 'error-text'">{{ item.ok ? '通过' : '未通过' }}</span><strong>{{ item.name }}</strong><span>{{ item.detail }}</span></li>
+                      </ul>
+                      <div class="detail-actions">
+                        <button v-if="action?.kind !== 'check'" type="button" class="text-btn" :disabled="busy" @click="versionCenter.check(row.toolId)">重新检测</button>
+                        <button v-if="action?.kind !== manage.kind" type="button" class="text-btn" :disabled="busy && manage.kind !== 'guide'" @click="manage.run()">{{ manage.label }}</button>
+                        <button v-if="row.toolId === 'omp' && state.snapshot.readyTools?.omp && task?.status === 'failed'" type="button" class="text-btn" :disabled="busy" @click="versionCenter.start(['omp'], 'upgrade')">重新下载</button>
+                        <button v-if="manage.kind !== 'guide'" type="button" class="text-btn" @click="api.openExternal(TOOL_OFFICIAL_URLS[row.toolId])">官网与安装说明 ↗</button>
+                        <button v-if="canUninstallTool(row)" type="button" class="text-btn uninstall" :disabled="busy" @click="pendingUninstall = row">卸载命令行</button>
+                      </div>
+                      <details v-if="task?.log" class="task-log"><summary>最近一次操作日志</summary><pre>{{ task.log }}</pre></details>
+                    </div></td></tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+            <footer class="tool-footer">
+              <span class="check-time"><Icon name="clock" />{{ lastCheckTime ? '上次检测' : '尚未检测' }} <time v-if="lastCheckTime">{{ lastCheckTime }}</time></span>
+              <span v-if="!api.isTauri" class="preview-note">浏览器预览 · 安装与升级请在桌面端操作</span>
+              <button type="button" class="text-btn help-button" :aria-expanded="helpOpen" aria-controls="version-help" @click="helpOpen = !helpOpen"><span class="help-icon" aria-hidden="true">?</span>使用说明</button>
+            </footer>
+            <p v-if="helpOpen" id="version-help" class="help-note">「全部检测」会检查客户端和所有工具。批量升级按顺序执行，每项的结果和日志可在「任务记录」查看。关闭面板后会保留检测结果和任务记录。</p>
+          </section>
+        </div>
+
+        <section v-else class="history-panel" aria-labelledby="version-history-title">
+          <div class="section-heading"><h3 id="version-history-title">任务记录 <span class="count">{{ history.length }}</span></h3></div>
           <div v-if="!history.length" class="empty-tasks">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v4H8zM6 5H4v16h16V5h-2M8 11h8m-8 5h5" /></svg>
-            <h3>还没有版本任务</h3><p>安装或升级后，可在这里查看进度、结果和日志。</p>
-            <button type="button" class="btn btn-ghost btn-small" @click="tab = 'software'">查看软件版本</button>
+            <Icon name="history" /><h3>还没有版本任务</h3><p>安装或升级后，可在这里查看进度、结果和日志。</p>
+            <button type="button" class="vc-button secondary" @click="switchTab('software')">查看软件版本</button>
           </div>
           <ul v-else class="task-list">
-            <li v-for="task in history" :key="task.id" class="task-item" :data-status="task.status">
-              <div class="task-item-heading"><span class="task-dot" :class="{ pulsing: task.status === 'running' }" /><strong>{{ targetLabel(task.target) }}</strong><span>{{ taskLabel(task) }}</span><time>{{ taskTime(task) ? new Date(taskTime(task)!).toLocaleString() : '排队中' }}</time><button v-if="task.status === 'failed'" type="button" class="text-btn" :disabled="busy" @click="retry(task)">重试</button></div>
+            <li v-for="task in history" :key="task.id" class="task-item">
+              <div class="task-item-heading">
+                <img v-if="task.target === 'app'" :src="appIcon" width="24" height="24" alt="" /><ToolMark v-else :id="task.target" />
+                <strong>{{ targetLabel(task.target) }}</strong><span>{{ taskLabel(task) }}</span>
+                <span class="status" :class="statusClass(taskState[task.status])">{{ taskState[task.status] }}</span>
+                <time>{{ taskTime(task) ? new Date(taskTime(task)!).toLocaleString() : '排队中' }}</time>
+                <button v-if="task.status === 'failed'" type="button" class="text-btn" :disabled="busy" @click="retry(task)">重试</button>
+              </div>
               <p class="task-stage">{{ task.stage }}<span v-if="task.status === 'running' && task.downloaded"> · {{ bytes(task.downloaded) }}<template v-if="task.total"> / {{ bytes(task.total) }}</template></span></p>
               <details v-if="task.log" class="task-log"><summary>查看日志</summary><div class="log-actions"><button type="button" class="text-btn" @click="copy(task.log)">复制日志</button></div><pre>{{ task.log }}</pre></details>
             </li>
           </ul>
-        </template>
+        </section>
       </div>
-      <footer class="panel-footer"><span>{{ running ? '升级期间关闭主窗口会最小化，后台任务继续运行。' : '检测结果和任务记录会在关闭面板后保留。' }}</span><button type="button" class="text-btn" :aria-expanded="helpOpen" @click="helpOpen = !helpOpen">使用说明</button></footer>
-      <div v-if="helpOpen" class="help-note">网络代理用于检测和下载安装包，留空时直连。批量升级按顺序执行，某项失败后仍会继续后面的任务。卸载只移除命令行，会话和配置会保留。</div>
     </section>
     <ConfirmDialog :open="!!pendingUninstall" :title="pendingUninstall ? `卸载 ${toolLabel(pendingUninstall.toolId)}` : ''" :body="pendingUninstall ? uninstallBody(pendingUninstall) : ''" action="卸载" danger @close="pendingUninstall = null" @confirm="uninstall" />
-    <ConfirmDialog :open="ompApplyConfirm" title="应用 OMP 更新" body="将停止并关闭当前 OMP 会话，更新程序后恢复已保存的会话；不会自动重发任务。请先确认当前工作可以中断。" action="应用更新" @close="ompApplyConfirm = false" @confirm="ompApplyConfirm = false; versionCenter.start(['omp'], 'apply')" />
-    <ConfirmDialog :open="installConfirm" title="安装 Agent Dock 更新" body="安装将替换当前客户端，Windows 和便携版会退出并完成更新。请先保存当前工作；macOS 和 Linux 安装包会交给系统安装器处理。" action="安装更新" @close="installConfirm = false" @confirm="installApp" />
+    <ConfirmDialog :open="ompApplyConfirm" title="应用 OMP 更新" body="将停止并关闭当前 OMP 会话，更新程序后恢复已保存的会话。不会自动重发任务。请先确认当前工作可以中断。" action="应用更新" @close="ompApplyConfirm = false" @confirm="ompApplyConfirm = false; versionCenter.start(['omp'], 'apply')" />
+    <ConfirmDialog :open="installConfirm" title="安装 Agent Dock 更新" body="安装将替换当前客户端。Windows 和便携版会退出并完成更新，请先保存当前工作。macOS 和 Linux 安装包会交给系统安装器处理。" action="安装更新" @close="installConfirm = false" @confirm="installApp" />
   </div>
 </template>
 
-<style scoped>
-.version-dialog { width: 1040px; max-width: calc(100vw - 48px); height: 816px; max-height: calc(100vh - 48px); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
-.panel-header { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 24px 24px 16px; flex-shrink: 0; }
-h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }.panel-header p { margin: 4px 0 0; font-size: 12px; color: var(--ad-muted); line-height: 20px; }
-.toolbar { display: flex; align-items: center; gap: 16px; padding: 0 24px 16px; flex-shrink: 0; }.proxy { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }.proxy > span { flex-shrink: 0; font-size: 12px; color: var(--ad-muted); }.proxy input { width: 100%; min-width: 0; height: 32px; font-size: 12px; }.toolbar-actions,.row-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }.toolbar-actions .btn { min-height: 32px; }
-.preview-note { padding: 0 24px 12px; color: var(--ad-muted); font-size: 11px; }.error-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 24px 12px; padding: 8px 12px; border-radius: 4px; background: color-mix(in srgb, var(--ad-error) 8%, transparent); color: var(--ad-error); font-size: 12px; line-height: 20px; overflow-wrap: anywhere; }
-.batch-banner { margin: 0 24px 12px; padding: 12px; border: 1px solid var(--ad-border); border-radius: 6px; background: var(--ad-hover); flex-shrink: 0; }.batch-heading { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 20px; }.batch-heading strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }.batch-count { margin-left: auto; flex-shrink: 0; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--ad-muted); }.batch-heading .text-btn { margin-left: 8px; }.task-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--ad-success); }.has-error .task-dot,.task-item[data-status='failed'] .task-dot { background: var(--ad-error); }.pulsing { background: var(--ad-accent); animation: pulse 1.5s ease-in-out infinite; }.task-item[data-status='queued'] .task-dot { background: var(--ad-muted); }.task-item[data-status='ready'] .task-dot { background: var(--ad-warning); }
-.progress-track { height: 3px; background: var(--ad-border); margin-top: 8px; border-radius: 2px; overflow: hidden; }.progress-track span { display: block; height: 100%; background: var(--ad-accent); }.progress-note { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--ad-muted); line-height: 20px; }
-.panel-tabs { display: flex; gap: 24px; padding: 0 24px; border-bottom: 1px solid var(--ad-border); flex-shrink: 0; }.panel-tabs button { display: flex; align-items: center; gap: 8px; height: 40px; font-size: 12px; color: var(--ad-muted); border-bottom: 2px solid transparent; }.panel-tabs button[aria-selected='true'] { border-bottom-color: var(--ad-text); color: var(--ad-text); }.panel-tabs button span { padding: 0 5px; border-radius: 4px; line-height: 18px; font-size: 10px; background: var(--ad-hover); }
-.panel-content { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 24px; scrollbar-gutter: stable; }.section-label { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }.section-label h3 { margin: 0; font-size: 12px; font-weight: 600; line-height: 20px; }.section-label > span { font-size: 11px; line-height: 20px; color: var(--ad-muted); }.cli-label { margin-top: 24px; }
-.client-row { display: flex; align-items: center; gap: 20px; border: 1px solid var(--ad-border); border-radius: 6px; padding: 16px; background: var(--ad-hover); }.client-row > .software-name { flex: 1.2; }.client-version { flex: .65; min-width: 0; display: flex; flex-direction: column; gap: 4px; }.client-version > span { color: var(--ad-muted); font-size: 11px; }.client-version strong { font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }.software-name { display: flex; align-items: center; gap: 12px; min-width: 0; }.software-name > :deep(.frame) { width: 28px; height: 28px; flex-shrink: 0; }.software-name > div { min-width: 0; display: flex; flex-direction: column; gap: 4px; }.software-name strong { font-size: 13px; font-weight: 600; line-height: 20px; white-space: nowrap; }.software-name div > span { font-size: 11px; color: var(--ad-muted); line-height: 16px; }.software-name img { border-radius: 6px; }
-.status { display: inline-block; font-size: 11px; color: var(--ad-muted); line-height: 20px; overflow-wrap: anywhere; }.status-ok { color: var(--ad-success); }.status-error,.compact-error { color: var(--ad-error) !important; }.status-update { color: var(--ad-warning); }.row-actions { justify-content: flex-end; white-space: nowrap; }.row-actions .btn { min-width: 48px; padding-inline: 10px; }.text-btn { font-size: 12px; line-height: 20px; color: var(--ad-muted); padding: 0; background: transparent; flex-shrink: 0; }.text-btn:hover:not(:disabled) { color: var(--ad-text); }.text-btn:disabled { opacity: .45; cursor: not-allowed; }.detail-toggle { margin-left: 4px; }.danger-text { color: var(--ad-error); }
-.table-wrap { overflow-x: auto; border: 1px solid var(--ad-border); border-radius: 6px; }.software-table { width: 100%; min-width: 780px; border-collapse: collapse; text-align: left; }.software-table th { background: var(--ad-hover); padding: 8px 12px; color: var(--ad-muted); font-size: 11px; line-height: 20px; font-weight: 400; white-space: nowrap; }.software-table td { padding: 12px; border-top: 1px solid var(--ad-border); }.software-table td:first-child { width: 27%; }.software-table .version-number { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }.software-table .actions-heading { text-align: right; }.software-row.expanded { background: var(--ad-hover); }.details-row td { padding: 0 !important; }.tool-details { padding: 16px; background: var(--ad-harbor); }.path-line { display: flex; gap: 12px; align-items: flex-start; font-size: 11px; line-height: 20px; color: var(--ad-muted); }.path-line > span { flex-shrink: 0; }.path-line code { flex: 1; min-width: 0; font-family: var(--ad-mono); overflow-wrap: anywhere; color: var(--ad-text); }.detail-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; }.row-error { color: var(--ad-error); margin: 8px 0 0; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; }.environment-checks { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }.environment-checks li { display: flex; align-items: baseline; gap: 12px; font-size: 11px; line-height: 20px; color: var(--ad-muted); }.environment-checks strong { color: var(--ad-text); font-weight: 500; }
-.task-list { margin: 0; padding: 0; list-style: none; }.task-item { padding: 16px 0; border-bottom: 1px solid var(--ad-border); }.task-item:first-child { padding-top: 0; }.task-item-heading { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 20px; }.task-item-heading > strong { font-size: 13px; font-weight: 600; }.task-item-heading > span:not(.task-dot) { color: var(--ad-muted); }.task-item-heading time { margin-left: auto; font-size: 11px; color: var(--ad-muted); font-variant-numeric: tabular-nums; }.task-stage { margin: 8px 0 0 14px; font-size: 12px; color: var(--ad-muted); line-height: 20px; }.task-item[data-status='failed'] .task-stage { color: var(--ad-error); }.task-log { margin-top: 12px; }.task-log summary { cursor: pointer; font-size: 12px; line-height: 20px; color: var(--ad-muted); }.task-log pre { max-height: 240px; overflow: auto; margin: 8px 0 0; padding: 12px; border-radius: 4px; background: var(--ad-hover); color: var(--ad-text); font-family: var(--ad-mono); font-size: 11px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }.log-actions { display: flex; justify-content: flex-end; padding-top: 8px; }
-.empty-tasks { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 280px; gap: 12px; text-align: center; }.empty-tasks svg { width: 32px; height: 32px; fill: none; stroke: var(--ad-muted); stroke-width: 1.2; }.empty-tasks h3 { margin: 0; font-size: 14px; font-weight: 600; }.empty-tasks p { margin: 0 0 4px; font-size: 12px; color: var(--ad-muted); line-height: 20px; }
-.panel-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; border-top: 1px solid var(--ad-border); color: var(--ad-muted); font-size: 11px; line-height: 20px; flex-shrink: 0; }.help-note { padding: 0 24px 16px; color: var(--ad-muted); font-size: 12px; line-height: 20px; flex-shrink: 0; }
-@keyframes pulse { 50% { opacity: .35; } }@media (prefers-reduced-motion: reduce) { .pulsing { animation: none; } }
-@media (max-width: 920px) { .client-row { flex-wrap: wrap; gap: 16px; }.client-row > .software-name { flex: 1 0 calc(100% - 200px); }.client-version { flex: 1; }.client-row > .status { margin-right: auto; }.section-label > span { max-width: 55%; text-align: right; } }
-@media (max-width: 680px) { .version-dialog { max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); }.version-mask { padding: 12px; }.panel-header { padding: 16px; }h2 { font-size: 18px; }.toolbar { flex-wrap: wrap; padding: 0 16px 16px; gap: 12px; }.proxy { flex-basis: 100%; }.toolbar-actions { margin-left: auto; }.panel-tabs { padding-inline: 16px; }.panel-content { padding: 16px; }.batch-banner { margin-inline: 16px; }.client-row > .software-name { flex-basis: 100%; }.section-label { align-items: flex-start; }.section-label > span { max-width: 65%; }.panel-footer { padding-inline: 16px; }.panel-footer > span { max-width: 80%; }.task-item-heading { flex-wrap: wrap; }.task-item-heading time { width: calc(100% - 40px); margin-left: 14px; }.preview-note { padding-inline: 16px; }.batch-heading .text-btn { margin-left: 0; }.error-banner { margin-inline: 16px; } }
-</style>
+<style scoped src="../styles/version-center.css"></style>
