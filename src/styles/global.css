@@ -341,10 +341,10 @@ input[type='range']:focus {
 html[data-theme='light'] .ad-dialog,
 html[data-theme='light'] .ad-drawer,
 html[data-theme='light'] .ad-menu {
-  --ad-raised: #ffffff;
-  --ad-harbor: #f7f4ee;
-  --ad-hover: #f2eee7;
-  --ad-selected: color-mix(in srgb, var(--ad-accent) 11%, #ffffff);
+  --ad-raised: var(--ad-float-solid);
+  --ad-harbor: color-mix(in srgb, var(--ad-text) 4%, var(--ad-bg));
+  --ad-hover: color-mix(in srgb, var(--ad-text) 6%, var(--ad-bg));
+  --ad-selected: color-mix(in srgb, var(--ad-accent) 11%, var(--ad-float-solid));
 }
 
 html[data-theme='light'] .doc-layer {

@@ -1313,6 +1313,7 @@ pub fn run() {
             posttool::history_store::posttool_history_set_location,
             posttool::history::posttool_history_preview,
             posttool::history::posttool_history_import,
+            posttool::history::collections::posttool_local_collections,
             posttool::storage::posttool_file_read,
             posttool::storage::posttool_parse_definition,
             posttool::storage::posttool_file_write,

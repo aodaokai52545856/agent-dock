@@ -35,11 +35,12 @@ import {
   type RequestDoc,
   type Tab,
 } from "../lib/posttool/model";
-import { exportCollection } from "../lib/posttool/transfer";
+import { exportCollection, type ImportResult } from "../lib/posttool/transfer";
 import { runScripts, type ScriptResult } from "../lib/posttool/scripts";
 import { iterationData } from "../lib/posttool/runner";
 import {
   folderTrail,
+  visibleFolders,
   SIDEBAR_DEFAULT,
   SIDEBAR_MIN,
   SIDEBAR_STORAGE_KEY,
@@ -176,7 +177,7 @@ const PostToolStream = defineAsyncComponent(
 const PostToolOAuth = defineAsyncComponent(() => import("./PostToolOAuth.vue"));
 const PostToolImportDialog = defineAsyncComponent(() => import("./PostToolImportDialog.vue"));
 const PostToolHistoryLocation = defineAsyncComponent(() => import("./PostToolHistoryLocation.vue"));
-const importStart = ref<"sources" | "history" | null>(null);
+const importStart = ref<"sources" | "history" | "collections" | null>(null);
 const historySettingsOpen = ref(false);
 const projectName = computed(() => props.projects.find(p => p.id === props.projectId)?.name ?? "当前项目");
 const importText = ref("");
@@ -375,6 +376,8 @@ const bodyText = computed(() => {
 const parentOptions = computed(() => [...collections.value, ...folders.value]);
 const parentIndex = computed(() => new Map(parentOptions.value.map((entry) => [entry.id, entry])));
 const breadcrumbs = computed(() => folderTrail(folder.value, parentIndex.value));
+const expandedFolders = ref(new Set<string>());
+const folderRows = computed(() => visibleFolders(collections.value, folders.value, expandedFolders.value));
 const parentLabels = computed(() => parentOptions.value.map((entry) => ({
   id: entry.id,
   name: folderTrail(entry.id, parentIndex.value).map((parent) => parent.name).join(" / "),
@@ -678,8 +681,13 @@ async function loadEntry(entry: Entry) {
 }
 function enterFolder(entry?: Entry) {
   folder.value = entry?.id ?? "";
+  if (entry) for (const part of folderTrail(entry.id, parentIndex.value)) expandedFolders.value.add(part.id);
   page.value = 0;
   void refreshList();
+}
+function selectFolder(entry: Entry) {
+  if (entry.id === folder.value && expandedFolders.value.delete(entry.id)) return;
+  enterFolder(entry);
 }
 async function saveRequest() {
   if (savingRequest.value) return;
@@ -791,6 +799,7 @@ function createFolder() {
         postScript: "",
       },
     });
+    expandedFolders.value.add(folder.value);
     await refreshStructure();
   });
 }
@@ -1380,13 +1389,24 @@ async function historyImported(report: api.HistoryImportReport) {
   notice.value = counts.join("，") + "。";
   await refreshList();
 }
-async function dataImported(first: RequestDoc | undefined, count: number, warnings: string[]) {
+async function dataImported(result: ImportResult, openFirst: boolean) {
   importStart.value = null;
   await guard(async () => {
+    const root = result.documents.find(entry => entry.kind === "collection");
+    if (root) {
+      nav.value = "request";
+      folder.value = root.id;
+      expandedFolders.value.add(root.id);
+      search.value = "";
+      page.value = 0;
+    }
     await refreshStructure();
     await refreshList();
-    if (first) addTab(first, JSON.stringify(first));
-    notice.value = `已导入 ${count} 个请求。${warnings.join("。")}`;
+    const first = result.requests[0];
+    if (first && openFirst) addTab(first, JSON.stringify(first));
+    const folders = result.documents.filter(entry => entry.kind === "folder").length;
+    const location = root ? `已导入「${root.name}」，${folders} 个文件夹，` : "已导入 ";
+    notice.value = `${location}${result.requests.length} 个请求。${result.warnings.join("。")}`;
   });
 }
 function refreshHistoryLocation() {
@@ -1576,46 +1596,35 @@ onUnmounted(() => {
       </div>
       <div v-if="nav === 'request'" class="pt-collections">
         <div class="pt-section-caption">
-          <span>集合</span><span>{{ collections.length }}</span>
+          <span>集合 · {{ collections.length }}</span>
+          <button class="pt-collection-import" :disabled="!api.desktop" @click="importStart = 'collections'">
+            <PostToolIcon name="download" />导入本机集合
+          </button>
         </div>
         <button :class="['pt-ungrouped', { selected: !folder }]" @click="enterFolder()">
           <PostToolIcon name="collection" /><span>未分组请求</span>
         </button>
         <div
-          v-for="collection in collections"
-          :key="collection.id"
-          :class="['pt-folder-row', { selected: folder === collection.id }]"
-          @contextmenu="openContextMenu($event, collection)"
+          v-for="{ entry, depth, hasChildren } in folderRows"
+          :key="entry.id"
+          :class="['pt-folder-row', { selected: folder === entry.id }]"
+          :style="{ paddingInlineStart: Math.min(depth, 12) * 12 + 'px' }"
+          @contextmenu="openContextMenu($event, entry)"
         >
           <button
-            :title="collection.name"
-            @click="enterFolder(collection)"
+            :title="entry.name"
+            :aria-current="folder === entry.id ? 'location' : undefined"
+            :aria-expanded="hasChildren ? expandedFolders.has(entry.id) : undefined"
+            @click="selectFolder(entry)"
           >
-            <PostToolIcon name="folder" /><span class="pt-node-name">{{ collection.name }}</span>
+            <PostToolIcon name="chevron" :class="['pt-folder-chevron', { expanded: expandedFolders.has(entry.id), leaf: !hasChildren }]" />
+            <PostToolIcon name="folder" /><span class="pt-node-name">{{ entry.name }}</span>
           </button>
           <button
-            :aria-label="`更多操作 ${collection.name}`"
+            :aria-label="`更多操作 ${entry.name}`"
             title="更多操作（也可右键）"
             aria-haspopup="menu"
-            @click="openContextMenu($event, collection, true)"
-          >
-            <PostToolIcon name="more" />
-          </button>
-        </div>
-        <div
-          v-for="item in folders.filter((f) => f.parent === folder)"
-          :key="item.id"
-          class="pt-folder-row pt-nested-folder"
-          @contextmenu="openContextMenu($event, item)"
-        >
-          <button :title="item.name" @click="enterFolder(item)">
-            <PostToolIcon name="chevron" /><PostToolIcon name="folder" /><span class="pt-node-name">{{ item.name }}</span>
-          </button>
-          <button
-            :aria-label="`更多操作 ${item.name}`"
-            title="更多操作（也可右键）"
-            aria-haspopup="menu"
-            @click="openContextMenu($event, item, true)"
+            @click="openContextMenu($event, entry, true)"
           >
             <PostToolIcon name="more" />
           </button>

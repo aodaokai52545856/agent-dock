@@ -1,6 +1,7 @@
 //! Import sent requests into one PostTool project. Source stores are read-only.
 mod apifox;
 mod chromium;
+pub mod collections;
 mod postman;
 
 use super::{history_store, storage};

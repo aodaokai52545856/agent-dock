@@ -1,3 +1,5 @@
+import { htmlZoomInput } from './htmlZoom.ts'
+
 export const DOC_PREVIEW_SIZE_KEY = 'ad-doc-preview-size'
 export const DOC_PREVIEW_MIN_W = 720
 export const DOC_PREVIEW_MIN_H = 420
@@ -9,8 +11,14 @@ export type DocPreviewEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
 
 export const DOC_PREVIEW_EDGES: DocPreviewEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
+export function docFileFormat(path: string) {
+  if (/\.html?$/i.test(path)) return 'HTML'
+  if (/\.(?:md|markdown)$/i.test(path)) return 'MD'
+  return null
+}
+
 // A data document has its own opaque origin and resolves fragment links inside the report.
-// Place the policy before any report markup. Only the document's own inline scripts can run.
+// Place the policy before the reader controls and the report's own inline scripts.
 export function htmlPreviewUrl(text: string): Promise<string> {
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
   const header = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">`
@@ -18,7 +26,7 @@ export function htmlPreviewUrl(text: string): Promise<string> {
     const reader = new FileReader()
     reader.onload = () => resolve(reader.result as string)
     reader.onerror = () => reject(new Error('无法加载 HTML 预览。'))
-    reader.readAsDataURL(new Blob([header, text], { type: 'text/html;charset=utf-8' }))
+    reader.readAsDataURL(new Blob([header, htmlZoomInput, text], { type: 'text/html;charset=utf-8' }))
   })
 }
 

@@ -56,7 +56,7 @@ fn browser() -> Result<PathBuf, String> {
         .ok_or_else(|| "读取桌面 IndexedDB 需要本机安装 Chrome、Edge 或 Chromium。".into())
 }
 
-fn linked(meta: &fs::Metadata) -> bool {
+pub(super) fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -149,22 +149,23 @@ fn receive(
     key: &[u8; 32],
     visit: &mut dyn FnMut(Page) -> Result<(), String>,
 ) -> Result<(), String> {
-    let bad = "浏览器返回的历史快照不完整。";
+    let bad = "浏览器返回的客户端快照不完整。";
     let mut cipher = Vec::new();
     // A progressing import can take arbitrarily long. Only a stalled reader times out.
     for index in 0u64.. {
         let frame = frames
             .recv_timeout(Duration::from_secs(60))
             .map_err(|e| match e {
-                mpsc::RecvTimeoutError::Timeout => {
-                    "历史读取器长时间没有响应，请退出来源客户端后重试。"
-                }
+                mpsc::RecvTimeoutError::Timeout => "读取器长时间没有响应，请退出来源客户端后重试。",
                 mpsc::RecvTimeoutError::Disconnected => bad,
             })?;
         if let Some(error) = frame.strip_prefix("error:") {
             return Err(match error {
                 "format" => "所选数据库没有该客户端的发送历史表。",
-                _ => "读取历史对象失败，请检查客户端版本或退出来源客户端后重试。",
+                "limit" => "所选集合超过单次导入的 10,000 项或 16 MiB 上限。",
+                "cycle" => "来源目录包含循环，无法还原集合层级。",
+                "depth" => "集合嵌套超过 16 层。",
+                _ => "读取客户端数据失败，请检查客户端版本或退出来源客户端后重试。",
             }
             .into());
         }
@@ -193,7 +194,7 @@ fn receive(
             _ => return Err(bad.into()),
         }
     }
-    Err("浏览器未能完成历史读取，请检查本机 Chrome 或 Edge。".into())
+    Err("浏览器未能完成读取，请检查本机 Chrome 或 Edge。".into())
 }
 
 fn run_reader(
@@ -214,12 +215,14 @@ fn run_reader(
         Provider::Postman => include_str!("postman_projection.js"),
         Provider::Apifox => include_str!("apifox_projection.js"),
     };
+    let transport = include_str!("publish_pages.js");
     let html = format!(
         r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'"><script type="module">
 {projection}
 {reader}
+{transport}
 const config = {config};
-publishHistory(config).catch(e => console.info(config.marker + "error:" + (e.message === "format" ? "format" : "read")))
+publishPages(config, readDesktopData).catch(e => console.info(config.marker + "error:" + (["format", "limit", "cycle", "depth"].includes(e.message) ? e.message : "read")))
   .finally(() => setTimeout(() => window.close(), 100));
 </script>"#
     );
@@ -250,7 +253,7 @@ publishHistory(config).catch(e => console.info(config.marker + "error:" + (e.mes
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|_| "无法启动本地历史读取器")?;
+        .map_err(|_| "无法启动本地客户端数据读取器")?;
     let stderr = child.stderr.take().unwrap();
     let (send, recv) = mpsc::sync_channel(32);
     std::thread::spawn(move || {
@@ -274,9 +277,10 @@ pub(super) fn read_snapshot(
     provider: Provider,
     body: bool,
     group: Option<&str>,
+    reader: &str,
     visit: &mut dyn FnMut(Page) -> Result<(), String>,
 ) -> Result<(), String> {
-    let _guard = READER.lock().map_err(|_| "历史读取器暂不可用")?;
+    let _guard = READER.lock().map_err(|_| "客户端数据读取器暂不可用")?;
     let mut builder = tempfile::Builder::new();
     builder.prefix("posttool-history-");
     #[cfg(unix)]
@@ -287,15 +291,7 @@ pub(super) fn read_snapshot(
     let temp = builder.tempdir().map_err(super::super::err)?;
     let profile = temp.path().join("profile");
     copy_origin(dir, &profile.join("Default/IndexedDB"))?;
-    run_reader(
-        temp.path(),
-        &profile,
-        provider,
-        body,
-        group,
-        include_str!("read_history.js"),
-        visit,
-    )
+    run_reader(temp.path(), &profile, provider, body, group, reader, visit)
 }
 
 #[cfg(test)]

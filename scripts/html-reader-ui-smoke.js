@@ -57,11 +57,97 @@ async (page, report) => {
   await page.locator('.row-main').filter({ hasText: '报告会话' }).click()
   await page.getByRole('button', { name: '打开会话文档', exact: true }).click()
   const docs = page.getByRole('complementary', { name: '会话文档' })
-  await docs.getByRole('button', { name: /HTML 报告/ }).click()
+  const reportCard = docs.getByRole('button', { name: /HTML 报告/ })
+  await reportCard.getByText('HTML', { exact: true }).waitFor()
+  await docs.getByRole('button', { name: /Markdown 说明/ }).getByText('MD', { exact: true }).waitFor()
+  await reportCard.click()
   const dialog = page.getByRole('dialog', { name: '文档阅读' })
   const frame = dialog.frameLocator('.html-preview')
+  const tab = frame.locator('#cmpTabs .tab-btn').first()
+  const zoomControls = dialog.getByRole('group', { name: '文档缩放' })
+  const atZoom = percent => zoomControls.getByText(percent + '%', { exact: true }).waitFor()
+  const viewport = dialog.locator('.html-viewport')
+  await atZoom(100)
+  const toolbarHeight = (await dialog.locator('header').boundingBox()).height
+  async function reflowedAt(percent) {
+    const width = await viewport.evaluate(el => el.clientWidth)
+    await tab.evaluate(async (_, expectedWidth) => {
+      const deadline = performance.now() + 3000
+      while (Math.abs(innerWidth - expectedWidth) > 1 && performance.now() < deadline) await new Promise(requestAnimationFrame)
+      if (Math.abs(innerWidth - expectedWidth) > 1) throw new Error('Document viewport did not reflow at the displayed zoom')
+    }, width * 100 / percent)
+  }
+  // Send physical pointer input at the displayed position, including for out-of-process frames.
+  async function screenPoint(locator) {
+    const point = await locator.evaluate(el => {
+      el.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' })
+      const rect = el.getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+    })
+    const box = await viewport.boundingBox()
+    const scale = parseFloat(await zoomControls.locator('.zoom-value').textContent()) / 100
+    return [box.x + point.x * scale, box.y + point.y * scale]
+  }
+  async function wheel(modifier, deltaY, expectedZoom) {
+    await page.mouse.move(...await screenPoint(tab))
+    await tab.evaluate(el => {
+      delete el.dataset.wheel
+      el.addEventListener('wheel', event => {
+        el.dataset.wheel = event.defaultPrevented ? 'zoom' : 'scroll'
+      }, { once: true })
+    })
+    if (modifier) await page.keyboard.down(modifier)
+    try {
+      await page.mouse.wheel(0, deltaY)
+    } finally {
+      if (modifier) await page.keyboard.up(modifier)
+    }
+    await frame.locator(`#cmpTabs [data-wheel="${modifier ? 'zoom' : 'scroll'}"]`).waitFor({ state: 'attached' })
+    await atZoom(expectedZoom)
+  }
+  await wheel('Control', -100, 110)
+  assert((await dialog.locator('header').boundingBox()).height === toolbarHeight, 'Zoom resized the reader toolbar')
+  await wheel(null, 30, 110)
+  await wheel('Meta', 100, 100)
+  const larger = zoomControls.getByRole('button', { name: '放大文档' })
+  const smaller = zoomControls.getByRole('button', { name: '缩小文档' })
+  await larger.click()
+  await atZoom(110)
+  await larger.focus()
+  await page.keyboard.press('Control+=')
+  await atZoom(125)
+  await smaller.click()
+  await atZoom(110)
+  await zoomControls.getByText('110%').click()
+  await atZoom(100)
+  await tab.focus()
+  await page.keyboard.press('Meta+-')
+  await atZoom(90)
+  await page.keyboard.press('Meta+0')
+  await atZoom(100)
+  await reflowedAt(100)
+  const liveResizes = await tab.evaluate(async el => {
+    let resizes = 0
+    const onResize = () => resizes++
+    const gesture = (type, scale) => {
+      el.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { scale }))
+    }
+    window.addEventListener('resize', onResize)
+    gesture('gesturestart', 1)
+    for (let i = 1; i <= 12; i++) {
+      await new Promise(requestAnimationFrame)
+      gesture('gesturechange', 1 + i / 24)
+    }
+    gesture('gestureend', 1.5)
+    window.removeEventListener('resize', onResize)
+    return resizes
+  })
+  assert(liveResizes <= 1, 'The report was laid out repeatedly during a continuous zoom-in')
+  await atZoom(150)
+  await reflowedAt(150)
   for (const i of [2, 3, 4, 1, 3]) {
-    await frame.locator('#cmpTabs .tab-btn[data-target="c' + i + '"]').click()
+    const button = frame.locator('#cmpTabs .tab-btn[data-target="c' + i + '"]')
+    await page.mouse.click(...await screenPoint(button))
     await frame.locator('#c' + i + '.active').waitFor()
     assert(await frame.locator('.cmp-panel:visible').count() === 1, 'Multiple visible report panels')
   }
@@ -69,6 +155,10 @@ async (page, report) => {
   assert(await dialog.locator('.source').textContent() === text, 'Source changed')
   await dialog.getByRole('tab', { name: '阅读', exact: true }).click()
   await frame.locator('#c3.active').waitFor()
+  await atZoom(150)
+  await tab.focus()
+  await page.keyboard.press('Control+0')
+  await atZoom(100)
   assert(await frame.locator('html').evaluate(() => self.origin) === 'null', 'Report needs an isolated origin')
   const link = frame.locator('a[href^="#"]').first()
   const fragment = await link.getAttribute('href')
@@ -101,7 +191,9 @@ async (page, report) => {
   assert(await dialog.locator('.source').textContent() === '# 说明\n\n正文。', 'Markdown no longer renders correctly')
   await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   await docs.getByRole('tab', { name: /每轮总结/ }).click()
-  await docs.getByRole('button', { name: /hi/i }).click()
+  const summaryCard = docs.getByRole('button', { name: /hi/i })
+  assert(await summaryCard.getByText(/^(MD|HTML)$/).count() === 0, 'A round summary was labeled as a file')
+  await summaryCard.click()
   await dialog.locator('.md').getByText('Hi! How can I help you today?', { exact: true }).waitFor()
   await dialog.getByRole('tab', { name: 'Markdown 原文' }).click()
   const summarySize = await dialog.boundingBox()

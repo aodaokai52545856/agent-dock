@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { HTML_ZOOM_LEVELS, lowerHtmlZoomLevel, stepHtmlZoom } from './htmlZoom.ts'
 import {
   DOC_PREVIEW_DEFAULT_H,
   DOC_PREVIEW_DEFAULT_W,
   clampDocPreviewSize,
+  docFileFormat,
   nextDocPreviewSize,
   parseDocPreviewSize
 } from './docPreview.ts'
@@ -11,6 +13,26 @@ function test(name: string, fn: () => void) {
   fn()
   console.log(`ok ${name}`)
 }
+
+test('uses the file extension for format badges and the HTML reader', () => {
+  assert.equal(docFileFormat('C:\\项目\\报告 #50%.HTM'), 'HTML')
+  assert.equal(docFileFormat('/tmp/spec.html'), 'HTML')
+  assert.equal(docFileFormat('/docs.html/AGENTS.Md'), 'MD')
+  assert.equal(docFileFormat('notes.markdown'), 'MD')
+  assert.equal(docFileFormat('agent-dock:round:session/r2'), null)
+  assert.equal(docFileFormat('notes.html.bak'), null)
+})
+
+test('wheel and keyboard steps follow browser levels, including after a pinch', () => {
+  for (const [index, level] of HTML_ZOOM_LEVELS.entries()) {
+    assert.equal(stepHtmlZoom(level, 'in'), HTML_ZOOM_LEVELS[index + 1] ?? 500)
+    assert.equal(stepHtmlZoom(level, 'out'), HTML_ZOOM_LEVELS[index - 1] ?? 25)
+    assert.equal(stepHtmlZoom(level, 'reset'), 100)
+  }
+  assert.equal(lowerHtmlZoomLevel(117), 110)
+  assert.equal(stepHtmlZoom(117, 'out'), 110)
+  assert.equal(stepHtmlZoom(117, 'in'), 125)
+})
 
 test('default size is wider than the old 880 dialog', () => {
   assert.equal(DOC_PREVIEW_DEFAULT_W >= 1100, true)

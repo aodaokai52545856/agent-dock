@@ -458,7 +458,7 @@ pub async fn posttool_file_read(path: String) -> Result<String, String> {
         .map_err(|_| "文件必须为 UTF-8 文本".into())
 }
 
-fn parse_definition(text: &str) -> Result<String, String> {
+pub(super) fn definition_value(text: &str) -> Result<Value, String> {
     if text.len() > 16 * 1024 * 1024 {
         return Err("定义文件超过 16 MiB".into());
     }
@@ -501,7 +501,11 @@ fn parse_definition(text: &str) -> Result<String, String> {
             previous = c;
         }
     }
-    let value: serde_json::Value = serde_yaml::from_str(text).map_err(err)?;
+    serde_yaml::from_str(text).map_err(err)
+}
+
+fn parse_definition(text: &str) -> Result<String, String> {
+    let value = definition_value(text)?;
     let result = serde_json::to_string(&value).map_err(err)?;
     if result.len() > 16 * 1024 * 1024 {
         return Err("定义文件展开后超过 16 MiB".into());

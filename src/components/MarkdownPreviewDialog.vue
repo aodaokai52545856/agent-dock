@@ -4,6 +4,7 @@ import '../styles/document-reader.css'
 import * as api from '../lib/api'
 import {
   DOC_PREVIEW_EDGES,
+  docFileFormat,
   htmlPreviewUrl,
   loadDocPreviewSize,
   nextDocPreviewSize,
@@ -12,11 +13,13 @@ import {
   type DocPreviewSize
 } from '../lib/docPreview'
 import { renderMarkdown } from '../lib/markdown'
+import { htmlZoomShortcut } from '../lib/htmlZoom'
 import { disposeMermaidDiagrams, pageMermaidTheme, paintMermaidDiagrams } from '../lib/mermaidRender'
 import { formatCiteBlock } from '../lib/sessionCite'
 import { showToast, store } from '../lib/store'
 import type { SessionDoc, SessionDocBody, ToolId } from '../lib/types'
 import HtmlReaderToolbar from './HtmlReaderToolbar.vue'
+import HtmlPreviewFrame from './HtmlPreviewFrame.vue'
 
 const props = defineProps<{
   open: boolean
@@ -36,6 +39,7 @@ const error = ref('')
 const citing = ref(false)
 const openingBrowser = ref(false)
 const previewUrl = ref('')
+const htmlFrame = ref<InstanceType<typeof HtmlPreviewFrame> | null>(null)
 const dialogRef = ref<HTMLElement | null>(null)
 const mdRef = ref<HTMLElement | null>(null)
 const scrollRef = ref<HTMLElement | null>(null)
@@ -58,7 +62,7 @@ let resizing: {
   target: HTMLElement
 } | null = null
 
-const isHtmlDocument = computed(() => /\.html?$/i.test(props.doc?.path || ''))
+const isHtmlDocument = computed(() => docFileFormat(props.doc?.path || '') === 'HTML')
 const filePath = computed(() => body.value?.path || props.doc?.path || '')
 const html = computed(() => (body.value && !isHtmlDocument.value ? renderMarkdown(body.value.text) : ''))
 const markdownLayout = computed(() => {
@@ -161,6 +165,14 @@ function onTabKey(event: KeyboardEvent) {
   event.preventDefault()
   tabs[index].focus()
   view.value = index === 0 ? 'rendered' : 'source'
+}
+
+function onReaderZoomKey(event: KeyboardEvent) {
+  if (!htmlFrame.value || view.value !== 'rendered') return
+  const command = htmlZoomShortcut(event)
+  if (!command) return
+  event.preventDefault()
+  htmlFrame.value.command(command)
 }
 
 async function load() {
@@ -306,11 +318,13 @@ onBeforeUnmount(() => {
       :data-density="compact ? 'compact' : 'comfortable'"
       :data-layout="isHtmlDocument ? undefined : markdownLayout"
       :style="dialogStyle"
+      @keydown.capture="onReaderZoomKey"
     >
       <HtmlReaderToolbar
         v-if="isHtmlDocument"
         v-model:view="view" v-model:maximized="maximized"
         :title="doc?.title || body?.title || 'HTML 文档'" :path="filePath"
+        :zoom="htmlFrame?.percent" @zoom="htmlFrame?.command($event)"
         :updated-at="doc?.updatedAt" :characters="characterCount" :loaded="!!body"
         :opening="openingBrowser" :citing="citing" :has-relative-path="!!(body?.relPath || doc?.relPath)"
         @open-browser="openInBrowser" @copy-path="copyPath" @copy-text="copyText" @cite="cite" @close="emit('close')"
@@ -353,8 +367,8 @@ onBeforeUnmount(() => {
           <h3>目录 <span>{{ outline.length }}</span></h3>
           <button v-for="item in outline" :key="item.id" type="button" :class="[`level-${item.level}`, { active: activeHeading === item.id }]" :aria-current="activeHeading === item.id ? 'location' : undefined" :title="item.text" @click="goToHeading(item.id)">{{ item.text }}</button>
         </nav>
-        <iframe v-if="isHtmlDocument && previewUrl" v-show="view === 'rendered'" class="html-preview"
-          sandbox="allow-scripts" referrerpolicy="no-referrer" :src="previewUrl" :title="doc?.title || 'HTML 文档'" />
+        <HtmlPreviewFrame v-if="isHtmlDocument && previewUrl" ref="htmlFrame" :key="doc?.path"
+          :src="previewUrl" :visible="view === 'rendered'" :title="doc?.title || 'HTML 文档'" />
         <div v-if="!isHtmlDocument || view === 'source'" ref="scrollRef" class="reading-scroll" @scroll.passive="updateActiveHeading"><article v-if="view === 'rendered'" ref="mdRef" class="md" v-html="html" /><pre v-else class="source">{{ body?.text }}</pre></div>
       </div>
 
@@ -394,7 +408,6 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.html-preview { flex: 1; min-width: 0; min-height: 0; width: 100%; height: 100%; border: 0; background: white; }
 .grip {
   position: absolute;
   z-index: 2;

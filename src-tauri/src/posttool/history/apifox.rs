@@ -40,12 +40,12 @@ fn default_leveldb() -> Option<PathBuf> {
 }
 
 #[derive(Deserialize)]
-struct CachedProject {
+pub(super) struct CachedProject {
     #[serde(default)]
-    name: String,
+    pub name: String,
 }
 
-fn project_names(db: &Path) -> Option<HashMap<String, CachedProject>> {
+pub(super) fn project_names(db: &Path) -> Option<HashMap<String, CachedProject>> {
     const MAX_BYTES: u64 = 8 * 1024 * 1024;
     let profile = db.parent()?.parent()?;
     let file = File::open(profile.join(PROJECTS)).ok()?;
@@ -81,27 +81,37 @@ fn batch(
     batch
 }
 
+pub(super) fn database(path: Option<&Path>) -> Result<PathBuf, String> {
+    match path {
+        Some(path) => find_leveldb(path).ok_or_else(|| {
+            "请选择 Apifox 用户数据目录、IndexedDB 目录或其中的 file__0.indexeddb.leveldb。".into()
+        }),
+        None => default_leveldb()
+            .ok_or_else(|| "没有找到本机 Apifox 数据库，可手动选择用户数据目录。".into()),
+    }
+}
+
 pub(super) fn read(
     path: Option<&Path>,
     include_body: bool,
     group: Option<&str>,
     visit: &mut BatchVisitor<'_>,
 ) -> Result<(), String> {
-    let db = match path {
-        Some(path) => find_leveldb(path).ok_or(
-            "请选择 Apifox 用户数据目录、IndexedDB 目录或其中的 file__0.indexeddb.leveldb。",
-        )?,
-        None => {
-            default_leveldb().ok_or("没有找到本机 Apifox 桌面请求历史，可手动选择用户数据目录。")?
-        }
-    };
+    let db = database(path)?;
     let projects = project_names(&db).unwrap_or_default();
-    chromium::read_snapshot(&db, Provider::Apifox, include_body, group, &mut |page| {
-        if page.store != "RequestHistory" {
-            return Err("无法识别 Apifox 请求历史的数据结构。".into());
-        }
-        visit(batch(page.rows, page.skipped, &projects))
-    })
+    chromium::read_snapshot(
+        &db,
+        Provider::Apifox,
+        include_body,
+        group,
+        include_str!("read_history.js"),
+        &mut |page| {
+            if page.store != "RequestHistory" {
+                return Err("无法识别 Apifox 请求历史的数据结构。".into());
+            }
+            visit(batch(page.rows, page.skipped, &projects))
+        },
+    )
 }
 
 #[cfg(test)]

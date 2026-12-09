@@ -47,6 +47,15 @@ async (page) => {
         }
         const documents = projectDocuments.get(args.projectId ?? "default");
         if (!documents) throw Error("Unknown project");
+        if (command === "posttool_local_collections") {
+          const source = { id: "c", source: "origin/database", name: "本机接口", folders: 3, requests: 1, warnings: [] };
+          if (!args.selected) return [source];
+          if (args.selected.id !== source.id || args.selected.source !== source.source) throw Error("Wrong source collection");
+          return [{ ...source, definition: { info: { name: source.name }, item: [
+            { name: "角色", item: [{ name: "部署", item: [{ name: "部署接口", request: { method: "POST", url: "https://example.test/deploy" } }] }] },
+            { name: "空目录", item: [] },
+          ] } }];
+        }
         if (command === "posttool_history_preview") {
           if (args.provider === "apifox") throw Error("未找到 Apifox 测试库");
           return { groups: [{id: "source", name: "测试工作区", count: 1}], skipped: 0 };
@@ -605,11 +614,20 @@ async (page) => {
   if (!(await historySource.evaluate(button => button === document.activeElement))) throw Error("History import must be reachable immediately by keyboard");
   for (const theme of ["light", "dark"]) {
     await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
-    const styling = await historySource.evaluate(button => {
+    const styling = await sourceDialog.evaluate(dialog => {
+      const button = dialog.querySelector(".pt-source-history");
       const css = getComputedStyle(button);
-      return { visible: css.borderTopStyle !== "none" && parseFloat(css.borderTopWidth) >= 1 && css.backgroundColor !== "rgba(0, 0, 0, 0)", height: button.offsetHeight };
+      const card = button.getBoundingClientRect();
+      const project = dialog.querySelector(".pt-import-target strong").getBoundingClientRect();
+      return {
+        visible: css.borderTopStyle !== "none" && parseFloat(css.borderTopWidth) >= 1 && css.backgroundColor !== "rgba(0, 0, 0, 0)",
+        height: card.height,
+        projectGap: card.top - project.bottom,
+      };
     });
     if (!styling.visible || styling.height < 40) throw Error("History source must look like a button before hover");
+    if (styling.projectGap < 8 || styling.projectGap > 16 || styling.height > 80)
+      throw Error(`Import picker spacing is out of range: ${JSON.stringify(styling)}`);
     await page.screenshot({path: ".pwtmp/posttool-import-" + theme + ".png"});
   }
   const inheritsTheme = await page.evaluate(() => {
@@ -689,6 +707,22 @@ async (page) => {
     throw Error("Imported history is not editable");
   if (await page.evaluate(() => window.__posttoolSmoke.requests.length) !== sendsBeforeImport)
     throw Error("Importing or opening history sent a request");
+  await page.locator(".pt-side-footer").getByRole("button", {name: "导入", exact: true}).click();
+  await sourceDialog.getByRole("button", {name: /导入本机集合/}).click();
+  const local = page.getByRole("dialog", {name: "导入本机集合"});
+  await local.getByLabel("来源客户端").selectOption("postman");
+  await local.getByRole("button", {name: "读取目录"}).click();
+  await local.getByRole("option", {name: "本机接口 · 3 个文件夹 · 1 个请求"}).waitFor({state: "attached"});
+  await local.getByRole("button", {name: "导入集合"}).click();
+  const tree = page.locator(".pt-collections");
+  await tree.getByRole("button", {name: "空目录", exact: true}).waitFor();
+  await tree.getByRole("button", {name: "角色", exact: true}).click();
+  await tree.getByRole("button", {name: "部署", exact: true}).click();
+  await page.locator(".pt-entry-info").filter({hasText: "部署接口"}).click();
+  if (await page.getByLabel("请求 URL", {exact: true}).inputValue() !== "https://example.test/deploy")
+    throw Error("Nested collection request was not editable");
+  if (await page.evaluate(() => window.__posttoolSmoke.requests.length) !== sendsBeforeImport)
+    throw Error("Collection import sent a request");
   const result = await page.evaluate(() => ({
     commands: window.__posttoolSmoke.calls.length,
     documents: window.__posttoolSmoke.documents.size,

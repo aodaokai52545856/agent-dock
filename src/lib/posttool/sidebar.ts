@@ -1,5 +1,25 @@
 import type { Entry } from "./model";
 
+export function visibleFolders(collections: Entry[], folders: Entry[], expanded: ReadonlySet<string>) {
+  const children = new Map<string, Entry[]>();
+  for (const folder of folders) {
+    const siblings = children.get(folder.parent);
+    if (siblings) siblings.push(folder);
+    else children.set(folder.parent, [folder]);
+  }
+  const visible: { entry: Entry; depth: number; hasChildren: boolean }[] = [];
+  const seen = new Set<string>();
+  function visit(entry: Entry, depth: number) {
+    if (seen.has(entry.id)) return;
+    seen.add(entry.id);
+    const nested = children.get(entry.id);
+    visible.push({ entry, depth, hasChildren: !!nested?.length });
+    if (expanded.has(entry.id)) nested?.forEach(child => visit(child, depth + 1));
+  }
+  collections.forEach(collection => visit(collection, 0));
+  return visible;
+}
+
 export function folderTrail(id: string, parents: ReadonlyMap<string, Entry>): Entry[] {
   const trail: Entry[] = [];
   const seen = new Set<string>();

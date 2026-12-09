@@ -298,13 +298,16 @@
   color: var(--ad-muted);
 }
 
-.pt-nested-folder {
-  padding-left: 12px;
+.posttool .pt-collection-import {
+  min-height: var(--pt-small-control);
+  font-size: var(--ad-font-sm);
 }
 
-.pt-nested-folder > button:first-child > .pt-icon:first-child {
+.pt-folder-row .pt-folder-chevron {
   width: 10px;
 }
+.pt-folder-chevron.expanded { transform: rotate(90deg); }
+.pt-folder-chevron.leaf { visibility: hidden; }
 
 .pt-node-name,
 .pt-tab-name,

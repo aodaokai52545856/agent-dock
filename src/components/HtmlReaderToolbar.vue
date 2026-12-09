@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { MAX_HTML_ZOOM, MIN_HTML_ZOOM, type HtmlZoomCommand } from '../lib/htmlZoom'
 
 defineProps<{
   title: string
+  zoom?: number
   path: string
   updatedAt?: number
   characters: string
@@ -15,6 +17,7 @@ defineProps<{
 const view = defineModel<'rendered' | 'source'>('view', { required: true })
 const maximized = defineModel<boolean>('maximized', { required: true })
 const emit = defineEmits<{
+  zoom: [command: HtmlZoomCommand]
   openBrowser: []
   copyPath: []
   copyText: []
@@ -33,6 +36,11 @@ function onMenuBlur(event: FocusEvent) {
   if (!menu.value?.contains(event.relatedTarget as Node | null)) dismissMenu()
 }
 
+function onMenuMouseDown(event: MouseEvent) {
+  // WebKit can focus the dialog and dismiss the menu before the button receives its click.
+  if (event.target instanceof Element && event.target.closest('button')) event.preventDefault()
+}
+
 function onMenuKey(event: KeyboardEvent) {
   if (event.key !== 'Escape' || !menu.value?.open) return
   event.preventDefault()
@@ -48,6 +56,11 @@ function onMenuKey(event: KeyboardEvent) {
       <button id="doc-rendered-tab" type="button" role="tab" :aria-selected="view === 'rendered'" aria-controls="doc-reading-content" @click="view = 'rendered'">阅读</button>
       <button id="doc-source-tab" type="button" role="tab" :aria-selected="view === 'source'" aria-controls="doc-reading-content" @click="view = 'source'">HTML 原文</button>
     </div>
+    <div v-if="view === 'rendered' && zoom !== undefined" class="zoom-controls" role="group" aria-label="文档缩放">
+      <button type="button" aria-label="缩小文档" title="缩小（Ctrl/⌘ −）" :disabled="zoom <= MIN_HTML_ZOOM" @click="emit('zoom', 'out')">−</button>
+      <button type="button" class="zoom-value" :aria-label="`当前缩放 ${zoom}%，恢复到 100%`" title="恢复到 100%（Ctrl/⌘ 0）" @click="emit('zoom', 'reset')">{{ zoom }}%</button>
+      <button type="button" aria-label="放大文档" title="放大（Ctrl/⌘ +）" :disabled="zoom >= MAX_HTML_ZOOM" @click="emit('zoom', 'in')">+</button>
+    </div>
     <div class="html-tools">
       <button type="button" class="tool" title="用浏览器打开" aria-label="用浏览器打开" :disabled="!path || opening" @click="emit('openBrowser')">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2h5v5m0-5L7 9M6 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg>
@@ -59,7 +72,7 @@ function onMenuKey(event: KeyboardEvent) {
       </button>
       <details ref="menu" class="html-more" @focusout="onMenuBlur" @keydown="onMenuKey">
         <summary class="tool" aria-label="更多文档操作" title="更多文档操作">⋯</summary>
-        <div class="ad-menu more-list" @click="dismissMenu(true)">
+        <div class="ad-menu more-list" @mousedown="onMenuMouseDown" @click="dismissMenu(true)">
           <button type="button" class="ad-menu-item" :disabled="!loaded" @click="emit('copyText')">复制正文</button>
           <button v-if="hasRelativePath" type="button" class="ad-menu-item" :disabled="!loaded || citing" @click="emit('cite', false)">引用路径</button>
           <button type="button" class="ad-menu-item" :disabled="!loaded || citing" @click="emit('cite', true)">引用到当前终端</button>
@@ -104,6 +117,11 @@ function onMenuKey(event: KeyboardEvent) {
   font-weight: 600;
 }
 .reader-mask .html-tabs { flex-shrink: 0; gap: 12px; }
+.zoom-controls { display: flex; flex: none; align-items: center; padding: 1px; border: 1px solid var(--doc-line); border-radius: 5px; }
+.zoom-controls button { min-width: 24px; height: 24px; padding: 0 3px; border-radius: 3px; color: var(--doc-muted); font-size: 15px; }
+.zoom-controls .zoom-value { min-width: 44px; color: var(--doc-ink); font-size: 12px; font-variant-numeric: tabular-nums; }
+.zoom-controls button:hover:enabled { background: var(--doc-tint); color: var(--doc-ink); }
+.zoom-controls button:disabled { opacity: .4; }
 .html-tools, .tool { display: flex; align-items: center; }
 .html-tools { flex-shrink: 0; gap: 2px; }
 .tool {
@@ -129,5 +147,12 @@ function onMenuKey(event: KeyboardEvent) {
 @container (max-width: 650px) {
   .reader-mask .dialog > .html-bar { gap: 8px; padding-inline: 6px; }
   .tool span { display: none; }
+}
+@container (max-width: 520px) {
+  .reader-mask .dialog > .html-bar { gap: 4px; padding-inline: 4px; }
+  .reader-mask .html-tabs { gap: 4px; }
+  .html-tabs button { padding-inline: 3px; }
+  .html-tools { gap: 0; }
+  .tool { min-width: 24px; padding-inline: 3px; }
 }
 </style>

@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { publicUrl } from "./model";
+import type { ImportResult } from "./transfer";
 import type {
   Entry,
   Page,
@@ -83,6 +85,26 @@ export const readFile = (path: string) => call<string>("file_read", { path });
 export const parseDefinition = (text: string) =>
   call<string>("parse_definition", { text });
 export type HistoryProvider = "apifox" | "postman";
+export interface LocalCollectionKey {
+  source: string;
+  id: string;
+}
+export interface LocalCollection extends LocalCollectionKey {
+  name: string;
+  workspace?: string;
+  requests: number;
+  folders: number;
+  definition?: Record<string, unknown>;
+  warnings: string[];
+}
+export const localCollections = (provider: HistoryProvider, path: string | null, selected: LocalCollectionKey | null = null) =>
+  call<LocalCollection[]>("local_collections", { provider, path, selected });
+export function saveImport(projectId: string, result: ImportResult) {
+  return projectStore(projectId).importDocuments([
+    ...result.documents,
+    ...result.requests.map(doc => ({ ...requestEntry(doc), url: publicUrl(doc.url) })),
+  ]);
+}
 export interface HistoryPreview {
   groups: { id: string; name: string; count: number }[];
   skipped: number;

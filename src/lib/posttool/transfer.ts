@@ -12,11 +12,11 @@ export interface ImportResult {
   documents: Entry[];
   warnings: string[];
 }
-const pairs = (values: Json[] = []): Pair[] =>
-  values.map((p) => ({
+const pairs = (values?: Json[] | null): Pair[] =>
+  (values ?? []).map((p) => ({
     ...pair(String(p.key ?? ""), String(p.value ?? "")),
     enabled: p.disabled !== true,
-    secret: p.type === "secret",
+    secret: p.type === "secret" || p.secret === true,
   }));
 const record = (
   kind: string,
@@ -35,10 +35,11 @@ const record = (
 });
 function auth(raw: Json | undefined, result: ImportResult): RequestDoc["auth"] {
   const base = freshRequest().auth;
-  if (!raw) return { ...base, type: "inherit" };
-  const values = Object.fromEntries(
-    (raw[raw.type] ?? []).map((p: Json) => [p.key, String(p.value ?? "")]),
-  );
+  if (!raw || raw.type === "inherit") return { ...base, type: "inherit" };
+  const fields = raw[raw.type];
+  const values = Array.isArray(fields)
+    ? Object.fromEntries(fields.map((p: Json) => [p.key, String(p.value ?? "")]))
+    : fields ?? {};
   if (raw.type === "noauth") return base;
   if (raw.type === "bearer")
     return { ...base, type: "bearer", token: values.token ?? "" };
@@ -81,9 +82,9 @@ function auth(raw: Json | undefined, result: ImportResult): RequestDoc["auth"] {
   result.warnings.push(`鉴权 ${raw.type} 尚未转换，导入后请配置`);
   return base;
 }
-function scripts(events: Json[] = []) {
+function scripts(events?: Json[] | null) {
   const s = { preScript: "", postScript: "" };
-  for (const e of events) {
+  for (const e of events ?? []) {
     const code = Array.isArray(e.script?.exec)
       ? e.script.exec.join("\n")
       : String(e.script?.exec ?? "");
@@ -92,6 +93,23 @@ function scripts(events: Json[] = []) {
   }
   return s;
 }
+function postmanUrl(doc: RequestDoc, url: Json | string | undefined) {
+  if (!url || typeof url === "string") {
+    doc.url = url ?? "";
+    return;
+  }
+  const host = Array.isArray(url.host) ? url.host.join(".") : String(url.host ?? "");
+  const path = Array.isArray(url.path) ? url.path.join("/") : String(url.path ?? "");
+  doc.url = url.raw ?? ((url.protocol ? url.protocol + "://" : "") + host +
+    (url.port ? ":" + url.port : "") + (path ? "/" + path.replace(/^\//, "") : "") +
+    (url.hash ? "#" + url.hash : ""));
+  if (url.query?.length) {
+    // The structured list also contains disabled and repeated parameters. Send it only once.
+    doc.url = doc.url.replace(/^([^?#]*)\?[^#]*/, "$1");
+    doc.params = pairs(url.query);
+  }
+}
+
 export function importData(text: string): ImportResult {
   if (text.length > 16 * 1024 * 1024) throw new Error("导入文件超过 16 MiB");
   let data: Json;
@@ -117,6 +135,11 @@ export function importData(text: string): ImportResult {
     throw new Error(
       "无法识别：需要 Postman Collection / Environment 或 OpenAPI 文件",
     );
+  return importPostmanCollection(data);
+}
+
+export function importPostmanCollection(data: Json): ImportResult {
+  const result: ImportResult = { requests: [], documents: [], warnings: [] };
   const collection = record(
     "collection",
     String(data.info?.name ?? "导入集合"),
@@ -140,6 +163,7 @@ export function importData(text: string): ImportResult {
       if (Array.isArray(item.item)) {
         const folder = record("folder", String(item.name ?? "文件夹"), parent, {
           name: item.name,
+          variables: pairs(item.variable),
           auth: auth(item.auth, result),
           ...scripts(item.event),
         });
@@ -159,8 +183,7 @@ export function importData(text: string): ImportResult {
       doc.parent = parent;
       doc.name = String(item.name ?? "导入请求");
       doc.method = String(raw.method ?? "GET");
-      doc.url =
-        typeof raw.url === "string" ? raw.url : String(raw.url?.raw ?? "");
+      postmanUrl(doc, raw.url);
       doc.headers = pairs(raw.header);
       doc.auth = auth(raw.auth, result);
       doc.description =
@@ -202,8 +225,10 @@ export function importData(text: string): ImportResult {
       } else if (raw.body?.mode)
         result.warnings.push(`“${doc.name}”的正文模式 ${raw.body.mode} 未转换`);
       if (raw.url?.variable?.length) {
-        for (const p of raw.url.variable)
-          doc.url = doc.url.replace(`:${p.key}`, `{{${p.key}}}`);
+        const keys = new Set(raw.url.variable.map((p: Json) => p.key));
+        doc.url = doc.url.replace(/(^|\/):([^/?#]+)/g, (segment, start, key) =>
+          keys.has(key) ? start + "{{" + key + "}}" : segment,
+        );
         const vars = raw.url.variable.map((p: Json) =>
           pair(p.key, String(p.value ?? "")),
         );

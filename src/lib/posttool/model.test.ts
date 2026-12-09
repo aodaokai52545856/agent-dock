@@ -149,6 +149,21 @@ test("OpenAPI references resolve locally and reject missing/recursive references
   data.components.parameters.q = { $ref: "#/components/parameters/q" } as any;
   assert.throws(() => importData(JSON.stringify(data)), /循环/);
 });
+test("collection import keeps a structured URL editable and sends enabled parameters once", () => {
+  const imported = importData(JSON.stringify({ info: {name:"Sample"}, item:[{ name:"Lookup", request: {
+    method:"GET", url: {protocol:"https", host:["example","test"], path:[":id2",":id",":id"],
+      variable:[{key:"id",value:"7"},{key:"id2",value:"8"}],
+      query:[{key:"q",value:"one"},{key:"q",value:"two"},{key:"off",value:"x",disabled:true}]},
+  } }]}));
+  const doc = imported.requests[0]!;
+  assert.equal(doc.url, "https://example.test/{{id2}}/{{id}}/{{id}}");
+  const url = new URL(compile(doc, {id:"7",id2:"8"}, freshRequest().auth).url);
+  assert.equal(url.pathname, "/8/7/7");
+  assert.deepEqual(url.searchParams.getAll("q"), ["one", "two"]);
+  assert.equal(url.searchParams.has("off"), false);
+  const raw = importData(JSON.stringify({item:[{request:{url:{raw:"https://example.test/?q=old#p",query:[{key:"q",value:"new"}]}}}]}));
+  assert.equal(raw.requests[0]!.url, "https://example.test/#p");
+});
 test("Apifox OpenAPI folders retain escaped names, hierarchy and sibling identity", () => {
   const nested = String.raw`公共/详情\/附件/组\\一`;
   const imported = importData(JSON.stringify({

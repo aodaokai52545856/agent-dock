@@ -46,6 +46,97 @@ database.close();
 
 #[test]
 #[ignore = "requires a locally installed Chrome, Edge, or Chromium"]
+fn reads_saved_collection_trees_from_real_indexeddb() {
+    use crate::posttool::history::collections;
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("fixture");
+    let seed = r#"
+      async function seed(name, stores) {
+        const open = indexedDB.open(name, 1);
+        open.onupgradeneeded = () => Object.keys(stores).forEach(s => open.result.createObjectStore(s, {keyPath: "id"}));
+        const db = await new Promise((ok, err) => { open.onsuccess = () => ok(open.result); open.onerror = err; });
+        await new Promise((ok, err) => {
+          const tx = db.transaction(Object.keys(stores), "readwrite", {durability: "strict"});
+          tx.oncomplete = ok; tx.onabort = err;
+          for (const [s, rows] of Object.entries(stores)) rows.forEach(row => tx.objectStore(s).put(row));
+        });
+        db.close();
+      }
+      await seed("AppDatabase", {
+        HttpFolders: [
+          {id: 1, type: "root", projectId: 7, parentId: 0},
+          {id: 7, type: "http", projectId: 7, parentId: 1, name: "Parent"},
+          {id: 8, type: "http", projectId: 7, parentId: 7, name: "Child"},
+          {id: 9, type: "http", projectId: 7, parentId: 7, name: "Empty"}],
+        ApiDetail: [{id: 7, type: "http", projectId: 7, folderId: 8, name: "Saved", method: "post", path: "/roles",
+          requestBody: {type: "application/json", examples: [{value: '{"role":1}'}]}},
+          {id: 8, type: "http", projectId: 99, folderId: 0, name: "Other", method: "get", path: "/other"}],
+        RequestHistory: [{id: "only-history", projectId: 7, name: "Send"}]
+      });
+      await seed("postman-app", {
+        collections: [{id: "c", name: "Desktop"}, {id: "other", name: "Other"}],
+        folders: [{id: "parent", collection: "c", name: "Parent"}, {id: "child", collection: "c", folder: "parent", name: "Child"},
+          {id: "empty", collection: "c", folder: "parent", name: "Empty"}],
+        requests: [{id: "r", collection: "c", folder: "child", name: "Saved", method: "POST", url: "https://example.test/roles",
+          dataMode: "raw", data: '{"role":1}', dataOptions: {raw: {language: "json"}}}],
+        history: [{id: "send", collection: "c", name: "Send"}]
+      });
+    "#;
+    let script = format!("{seed}\n{}", include_str!("read_collections.js"));
+    run_reader(
+        temp.path(),
+        &profile,
+        Provider::Apifox,
+        false,
+        None,
+        &script,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let origin = profile.join("Default/IndexedDB").join(ORIGIN);
+    let root = temp.path().join("client");
+    let copy = root.join("Partitions/account/IndexedDB");
+    copy_origin(&origin, &copy).unwrap();
+    std::fs::write(
+        profile.join("Default/data-storage-project.json"),
+        r#"{"7":{"name":"Desktop"}}"#,
+    )
+    .unwrap();
+    for (provider, path, id, db) in [
+        (Provider::Apifox, &origin, "7", origin.clone()),
+        (Provider::Postman, &root, "c", copy.join(ORIGIN)),
+    ] {
+        let before = inventory(&db).unwrap();
+        let groups = json!(collections::read(provider, Some(path), None).unwrap());
+        let group = groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == id)
+            .unwrap();
+        assert_eq!(group["folders"], 3);
+        assert_eq!(group["requests"], 1);
+        assert_eq!(group["name"], "Desktop");
+        assert!(group.get("definition").is_none());
+        let selection = serde_json::from_value(group.clone()).unwrap();
+        let imported = json!(collections::read(provider, Some(path), Some(&selection)).unwrap());
+        let collection = &imported[0]["definition"];
+        assert_eq!(collection["info"]["name"], "Desktop");
+        assert_eq!(collection["item"][0]["name"], "Parent");
+        let folders = collection["item"][0]["item"].as_array().unwrap();
+        let folder = |name: &str| folders.iter().find(|f| f["name"] == name).unwrap();
+        assert_eq!(folder("Empty")["item"], json!([]));
+        let request = &folder("Child")["item"][0];
+        assert_eq!(request["name"], "Saved");
+        assert_eq!(request["request"]["method"], "POST");
+        assert_eq!(request["request"]["body"]["raw"], r#"{"role":1}"#);
+        assert_eq!(inventory(&db).unwrap(), before);
+    }
+}
+
+#[test]
+#[ignore = "requires a locally installed Chrome, Edge, or Chromium"]
 fn imports_postman_from_real_indexeddb() {
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path().join("fixture-profile");

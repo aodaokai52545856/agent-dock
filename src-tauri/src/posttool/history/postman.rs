@@ -19,14 +19,7 @@ pub(super) fn read(
     if let Some(file) = path.filter(|p| p.is_file()) {
         return json_file::read(file, include_body, group, visit);
     }
-    let roots = match path {
-        Some(path) => vec![path.to_owned()],
-        None => default_roots(),
-    };
-    let mut databases = BTreeSet::new();
-    for root in roots {
-        locate(&root, &mut databases)?;
-    }
+    let databases = databases(path)?;
     if databases.is_empty() {
         return Err(
             "未找到 Postman 本地历史库。请选择 Postman 数据目录、IndexedDB 目录或历史 JSON 文件。"
@@ -37,27 +30,34 @@ pub(super) fn read(
     let mut has_history_store = false;
     for db in databases {
         let mut metadata = Metadata::default();
-        chromium::read_snapshot(&db, Provider::Postman, include_body, group, &mut |page| {
-            if page.store == "history" {
-                has_history_store = true;
-                let mut batch = HistoryBatch {
-                    rows: Vec::new(),
-                    skipped: page.skipped,
-                };
-                for record in page.rows {
-                    add_request(&mut batch, &record, &metadata, include_body, group);
+        chromium::read_snapshot(
+            &db,
+            Provider::Postman,
+            include_body,
+            group,
+            include_str!("read_history.js"),
+            &mut |page| {
+                if page.store == "history" {
+                    has_history_store = true;
+                    let mut batch = HistoryBatch {
+                        rows: Vec::new(),
+                        skipped: page.skipped,
+                    };
+                    for record in page.rows {
+                        add_request(&mut batch, &record, &metadata, include_body, group);
+                    }
+                    batch
+                        .rows
+                        .retain(|row| seen.insert((row.group.clone(), row.id.clone())));
+                    visit(batch)?;
+                } else {
+                    for value in page.rows {
+                        metadata.add(&page.store, value);
+                    }
                 }
-                batch
-                    .rows
-                    .retain(|row| seen.insert((row.group.clone(), row.id.clone())));
-                visit(batch)?;
-            } else {
-                for value in page.rows {
-                    metadata.add(&page.store, value);
-                }
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
     }
     if !has_history_store {
         return Err(
@@ -66,6 +66,15 @@ pub(super) fn read(
         );
     }
     Ok(())
+}
+
+pub(super) fn databases(path: Option<&Path>) -> Result<BTreeSet<PathBuf>, String> {
+    let roots = path.map_or_else(default_roots, |p| vec![p.to_owned()]);
+    let mut found = BTreeSet::new();
+    for root in roots {
+        locate(&root, &mut found)?;
+    }
+    Ok(found)
 }
 
 fn default_roots() -> Vec<PathBuf> {
