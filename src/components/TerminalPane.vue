@@ -22,6 +22,7 @@ import {
   shouldInterceptAntigravityPaste,
   shouldInterceptPaste
 } from '../lib/termClipboard'
+import { canBrowseSessionHistory, shouldOpenSessionHistory } from '../lib/sessionPromptHistory'
 import { termMenuItems, type TermMenuAction } from '../lib/termMenu'
 import {
   ansiPaletteBlack,
@@ -72,13 +73,14 @@ let windowActive = true
 let topLevelActive: boolean | undefined
 const workspaceEl = ref<HTMLElement | null>(null)
 const menu = ref<{ x: number; y: number; hasSelection: boolean } | null>(null)
-const MENU_WIDTH = 200
-const MENU_HEIGHT = 118
+const MENU_WIDTH = 216
+const MENU_HEIGHT = 152
 
 const menuItems = computed(() =>
   termMenuItems({
     hasSelection: Boolean(menu.value?.hasSelection),
-    mac: isMac
+    mac: isMac,
+    canShowHistory: canBrowseSessionHistory(store.activePtyId ? liveForPty(store.activePtyId) : null)
   })
 )
 
@@ -116,7 +118,11 @@ async function runTermMenu(action: TermMenuAction) {
     await pasteFromClipboard(id, host.term)
     return
   }
-  if (action === 'selectAll') host.term.selectAll()
+  if (action === 'selectAll') {
+    host.term.selectAll()
+    return
+  }
+  if (action === 'history') emit('history')
 }
 
 function fitAll() {
@@ -148,6 +154,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   start: [toolId?: ToolId]
+  history: []
 }>()
 
 function cssVar(name: string, fallback: string) {
@@ -334,7 +341,14 @@ function ensureHost(ptyId: string) {
       return tool === 'antigravity'
         ? shouldInterceptAntigravityPaste(event, isMac)
         : tool === 'claude' && shouldInterceptPaste(event, isMac)
-    }
+    },
+    onSessionHistory: () => {
+      if (store.activePtyId === ptyId && store.appMode === 'console' && canBrowseSessionHistory(liveForPty(ptyId))) {
+        emit('history')
+      }
+    },
+    interceptSessionHistory: (event) =>
+      store.activePtyId === ptyId && store.appMode === 'console' && shouldOpenSessionHistory(event)
   })
   const stream = createTermStream((data, done) => term.write(data, done))
   const host: Host = { term, fit, el, offData, offSurface, offClipboard, stream, unseenOutput: false, lastCols: 0, lastRows: 0, lastW: 0, lastH: 0 }
@@ -590,6 +604,12 @@ async function resizeHost(ptyId: string, host: Host, force = false) {
     host.lastH = 0
     /* mount not measured yet */
   }
+}
+
+function focusActive() {
+  const id = store.activePtyId
+  if (!id) return
+  hosts.get(id)?.term.focus()
 }
 
 function fitActive(force = false) {
@@ -868,7 +888,7 @@ onUnmounted(() => {
   hosts.forEach((_, id) => disposeHost(id))
 })
 
-defineExpose({ ensureHost, show, dispose: disposeHost, fitActive, redrawActive, scrollToBottom })
+defineExpose({ ensureHost, show, dispose: disposeHost, fitActive, focusActive, redrawActive, scrollToBottom })
 </script>
 
 <template>

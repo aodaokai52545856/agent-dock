@@ -29,7 +29,7 @@
 <p align="center">
   <a href="#下载">下载</a>
   ·
-  <a href="#v0134-新能力">新能力</a>
+  <a href="#v0135-新能力">新能力</a>
   ·
   <a href="#能力">能力</a>
   ·
@@ -65,6 +65,15 @@
 本机已经有 `opencode`、`grok`、`kimi`、`claude`、Pi、DeepSeek、Cursor、Codex，但它们散落在各自终端和窗口里：会话难找、代理不一致、开发和审查抢同一条 thread。
 
 **Agent Dock** 把它们收进一个 frameless 深色窗口。客户只装安装包即可运行，不必装 Rust。
+
+---
+
+<a id="v0135-新能力"></a>
+
+## v0.1.35 新能力
+
+- 新增会话输入历史：可在各 CLI / OMP 会话中按 `Alt+↑`（macOS 为 `⌥+↑`）或右键菜单「会话输入历史」快速搜索、回填当前会话发过的历史指令。
+- 修复终端 `mouseup` 在右键粘贴或未变化选区点击时静默覆写系统剪贴板的问题，仅在左键产生新选区时自动复制。
 
 ---
 
@@ -514,7 +523,7 @@ npm run tauri:dev
 
 **必须在对应系统上打包**，不能从 Windows 打出 `.dmg` / `.AppImage`。产物把界面打进二进制，不再监听开发端口，落到 `release/`。
 
-版本号读 `package.json` 的 `version`。例如 `0.1.34` 会打出 `AgentDock-0.1.34-Setup.exe` 等文件名。
+版本号读 `package.json` 的 `version`。例如 `0.1.35` 会打出 `AgentDock-0.1.35-Setup.exe` 等文件名。
 
 ```bash
 npm run pack          # 当前系统

@@ -1,7 +1,7 @@
 //! Delivered Markdown documents and durable, per-user-turn assistant outputs.
 use crate::{
     path_norm::normalize_path,
-    session_cite::{SessionDoc, SessionDocBody},
+    session_cite::{SessionDoc, SessionDocBody, SessionPrompt},
     state::Project,
     tools::{self, ToolId},
 };
@@ -20,6 +20,10 @@ use tauri::{AppHandle, Manager};
 const PREFIX: &str = "agent-dock:round:";
 static LOCK: Mutex<()> = Mutex::new(());
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Round {
@@ -29,6 +33,8 @@ struct Round {
     text: String,
     updated_at: i64,
     complete: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    synthetic: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     html_documents: Vec<String>,
 }
@@ -128,13 +134,28 @@ pub fn list(
     )
 }
 
-fn list_in(
+pub fn list_prompts(
+    app: &AppHandle,
+    project: &Project,
+    tool: ToolId,
+    session: &str,
+) -> Result<Vec<SessionPrompt>, String> {
+    list_prompts_in(
+        &storage(app)?,
+        project,
+        tool,
+        session,
+        source(project, tool, session).as_deref(),
+    )
+}
+
+fn sync_archive_in(
     root: &Path,
     project: &Project,
     tool: ToolId,
     session: &str,
     log: Option<&Path>,
-) -> Result<Vec<SessionDoc>, String> {
+) -> Result<Archive, String> {
     if session.trim().is_empty() {
         return Err("请先选择会话。".into());
     }
@@ -247,6 +268,17 @@ fn list_in(
     if changed {
         save(&path, &archive)?;
     }
+    Ok(archive)
+}
+
+fn list_in(
+    root: &Path,
+    project: &Project,
+    tool: ToolId,
+    session: &str,
+    log: Option<&Path>,
+) -> Result<Vec<SessionDoc>, String> {
+    let archive = sync_archive_in(root, project, tool, session, log)?;
     let mut docs: Vec<_> = archive
         .documents
         .into_values()
@@ -280,6 +312,38 @@ fn list_in(
             exists: Some(true),
         });
     Ok(summaries.chain(docs).collect())
+}
+
+fn list_prompts_in(
+    root: &Path,
+    project: &Project,
+    tool: ToolId,
+    session: &str,
+    log: Option<&Path>,
+) -> Result<Vec<SessionPrompt>, String> {
+    let archive = sync_archive_in(root, project, tool, session, log)?;
+    let legacy_synthetic_id = digest("0:会话输出");
+    let mut seen = HashSet::new();
+    let mut prompts = Vec::new();
+    for round in archive.rounds.into_iter().rev() {
+        if round.synthetic
+            || (round.id == legacy_synthetic_id && round.prompt == "会话输出")
+        {
+            continue;
+        }
+        let text = round.prompt.trim().to_string();
+        if text.is_empty() || !seen.insert(text.clone()) {
+            continue;
+        }
+        prompts.push(SessionPrompt {
+            id: round.id,
+            round: round.number,
+            excerpt: tools::truncate_title(&text, 120),
+            text,
+            updated_at: round.updated_at,
+        });
+    }
+    Ok(prompts)
 }
 
 fn fingerprint(path: &Path, len: u64) -> Result<String, String> {
@@ -610,6 +674,15 @@ fn user(archive: &mut Archive, value: &Value, prompt: String, offset: u64) {
     start_round(archive, &raw_id, prompt, timestamp(value));
 }
 fn start_round(archive: &mut Archive, raw_id: &str, prompt: String, at: i64) {
+    start_round_with_kind(archive, raw_id, prompt, at, false);
+}
+fn start_round_with_kind(
+    archive: &mut Archive,
+    raw_id: &str,
+    prompt: String,
+    at: i64,
+    synthetic: bool,
+) {
     let id = digest(raw_id);
     if !archive.rounds.iter().any(|r| r.id == id) {
         archive.rounds.push(Round {
@@ -617,6 +690,7 @@ fn start_round(archive: &mut Archive, raw_id: &str, prompt: String, at: i64) {
             number: archive.rounds.len() + 1,
             prompt,
             updated_at: at,
+            synthetic,
             ..Round::default()
         });
     }
@@ -633,7 +707,7 @@ fn assistant(
     complete: bool,
 ) -> Option<&mut Round> {
     if archive.current.is_none() {
-        user(archive, &Value::Null, "会话输出".into(), 0);
+        start_round_with_kind(archive, "0:会话输出", "会话输出".into(), 0, true);
     }
     let round = archive
         .rounds
@@ -1728,5 +1802,77 @@ mod tests {
         assert!(referenced_in(&cache, &p, &external).unwrap());
         assert!(!referenced_in(&cache, &p, &unseen).unwrap());
         assert!(!referenced_in(&cache, &project(root.path()), &external).unwrap());
+    }
+
+    #[test]
+    fn list_prompts_is_session_scoped_deduplicated_and_includes_pending_turns() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let p = project(&workspace);
+        let cache = root.path().join("cache");
+
+        // Antigravity: two distinct sessions stay isolated, latest prompt appears even before reply,
+        // duplicate prompt keeps latest round only, and archive survives transcript compaction.
+        let make_agy_log = |name: &str, entries: &[Value]| {
+            let logs = root
+                .path()
+                .join("brain")
+                .join(name)
+                .join(".system_generated/logs");
+            fs::create_dir_all(&logs).unwrap();
+            let log = logs.join("transcript_full.jsonl");
+            write_log(&log, entries);
+            log
+        };
+        let agy_user = |i, text| {
+            json!({
+                "step_index": i,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "status": "DONE",
+                "created_at": format!("2026-11-30T12:00:0{i}Z"),
+                "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>")
+            })
+        };
+        let agy_a = make_agy_log(
+            "session-a",
+            &[
+                agy_user(0, "排查构建失败"),
+                agy_user(2, "补充单元测试"),
+                agy_user(4, "排查构建失败"),
+            ],
+        );
+        let agy_b = make_agy_log("session-b", &[agy_user(0, "设计新首页")]);
+
+        let prompts_a = list_prompts_in(&cache, &p, ToolId::Antigravity, "session-a", Some(&agy_a)).unwrap();
+        let prompts_b = list_prompts_in(&cache, &p, ToolId::Antigravity, "session-b", Some(&agy_b)).unwrap();
+        assert_eq!(
+            prompts_a.iter().map(|item| (item.round, item.text.as_str())).collect::<Vec<_>>(),
+            vec![(3, "排查构建失败"), (2, "补充单元测试")]
+        );
+        assert_eq!(
+            prompts_b.iter().map(|item| (item.round, item.text.as_str())).collect::<Vec<_>>(),
+            vec![(1, "设计新首页")]
+        );
+        // Compaction removes older turns from transcript_full.jsonl, but archive retains them.
+        write_log(&agy_a, &[agy_user(6, "最后再跑一遍 build")]);
+        let after_compaction =
+            list_prompts_in(&cache, &p, ToolId::Antigravity, "session-a", Some(&agy_a)).unwrap();
+        assert_eq!(
+            after_compaction.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(),
+            vec!["最后再跑一遍 build", "排查构建失败", "补充单元测试"]
+        );
+
+        // Claude: synthetic placeholder round for assistant-only output is skipped,
+        // while real user prompt is kept and isolated from another session.
+        let claude_a = workspace.join("claude-a.jsonl");
+        write_log(&claude_a, &[answer("孤立输出"), prompt("u1", "修一下快捷键")]);
+        let claude_prompts =
+            list_prompts_in(&cache, &p, ToolId::Claude, "claude-a", Some(&claude_a)).unwrap();
+        assert_eq!(
+            claude_prompts.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(),
+            vec!["修一下快捷键"]
+        );
     }
 }

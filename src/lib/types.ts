@@ -157,6 +157,14 @@ export interface SessionTurn {
   working?: boolean
 }
 
+export interface SessionPrompt {
+  id: string
+  round: number
+  excerpt: string
+  text: string
+  updatedAt: number
+}
+
 export interface FocusedSession {
   toolId: ToolId
   sessionId: string

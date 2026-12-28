@@ -8,7 +8,8 @@ import {
   shouldCopySelection,
   shouldInterceptAntigravityPaste,
   shouldInterceptPaste,
-  type ClipKeyEvent
+  type ClipKeyEvent,
+  type ClipMouseEvent
 } from './termClipboard.ts'
 
 function test(name: string, fn: () => void) {
@@ -97,11 +98,12 @@ test('Antigravity preserves pasted text and routes file and image clipboard data
   assert.deepEqual(antigravityFileInputs([...files, 'C:\\bad\nfilename.md'], true), ['@"C:/项目 文档/说明.md" ', 'C:/图片/截图.png'])
 })
 
-test('attachTermClipboard writes OSC 52 and host copy, and copies on mouseup', () => {
+test('attachTermClipboard writes OSC 52 and host copy, and only copies fresh primary selections on mouseup', () => {
   const osc = new Map<number, (data: string) => boolean>()
   let keyHandler: ((event: ClipKeyEvent) => boolean) | undefined
+  let selectionListener: (() => void) | undefined
   let selection = 'picked'
-  const listeners = new Map<string, () => void>()
+  const listeners = new Map<string, { cb: (event: ClipMouseEvent) => void; capture: boolean }>()
   const written: string[] = []
   const term = {
     parser: {
@@ -117,6 +119,14 @@ test('attachTermClipboard writes OSC 52 and host copy, and copies on mouseup', (
     attachCustomKeyEventHandler(handler: (event: ClipKeyEvent) => boolean) {
       keyHandler = handler
     },
+    onSelectionChange(callback: () => void) {
+      selectionListener = callback
+      return {
+        dispose() {
+          selectionListener = undefined
+        }
+      }
+    },
     getSelection() {
       return selection
     },
@@ -125,11 +135,12 @@ test('attachTermClipboard writes OSC 52 and host copy, and copies on mouseup', (
     }
   }
   const el = {
-    addEventListener(type: string, callback: () => void) {
-      listeners.set(type, callback)
+    addEventListener(type: 'mousedown' | 'mouseup', callback: (event: ClipMouseEvent) => void, capture = false) {
+      listeners.set(`${type}:${capture}`, { cb: callback, capture })
     },
-    removeEventListener(type: string) {
-      listeners.delete(type)
+    removeEventListener(type: 'mousedown' | 'mouseup', callback: (event: ClipMouseEvent) => void, capture = false) {
+      const entry = listeners.get(`${type}:${capture}`)
+      if (entry?.cb === callback) listeners.delete(`${type}:${capture}`)
     }
   }
   const attached = attachTermClipboard(term, el, {
@@ -138,13 +149,39 @@ test('attachTermClipboard writes OSC 52 and host copy, and copies on mouseup', (
   })
   assert.equal(osc.get(52)?.('c;SGVsbG8='), true)
   assert.equal(keyHandler?.(key({ code: 'KeyC', ctrlKey: true })), false)
-  listeners.get('mouseup')?.()
+
+  // Stale selection must not overwrite clipboard on right-click or an unchanged left-click.
+  listeners.get('mousedown:true')?.cb({ button: 2 })
+  listeners.get('mouseup:false')?.cb({ button: 2 })
+  listeners.get('mousedown:true')?.cb({ button: 0 })
+  listeners.get('mouseup:false')?.cb({ button: 0 })
+  assert.deepEqual(written, ['Hello', 'picked'])
+
+  // A programmatic selection change (e.g. Select All) must not trigger on a later plain click.
+  selectionListener?.()
+  listeners.get('mousedown:true')?.cb({ button: 0 })
+  listeners.get('mouseup:false')?.cb({ button: 0 })
+  assert.deepEqual(written, ['Hello', 'picked'])
+
+  // A primary-button gesture that updates the selection (drag or double-click) copies on mouseup.
+  listeners.get('mousedown:true')?.cb({ button: 0 })
+  selection = 'fresh'
+  selectionListener?.()
+  listeners.get('mouseup:false')?.cb({ button: 0 })
+  assert.deepEqual(written, ['Hello', 'picked', 'fresh'])
+
+  // A subsequent click that does not change the selection must not copy again.
+  listeners.get('mousedown:true')?.cb({ button: 0 })
+  listeners.get('mouseup:false')?.cb({ button: 0 })
+  assert.deepEqual(written, ['Hello', 'picked', 'fresh'])
+
   selection = ''
+  selectionListener?.()
   assert.equal(keyHandler?.(key({ code: 'KeyC', ctrlKey: true })), true)
   attached.dispose()
-  assert.deepEqual(written, ['Hello', 'picked', 'picked'])
   assert.equal(osc.has(52), false)
-  assert.equal(listeners.has('mouseup'), false)
+  assert.equal(selectionListener, undefined)
+  assert.equal(listeners.size, 0)
 })
 
 test('Ctrl+V asks the host to paste only while that host owns the chord', () => {
@@ -159,6 +196,9 @@ test('Ctrl+V asks the host to paste only while that host owns the chord', () => 
     },
     attachCustomKeyEventHandler(handler: (event: ClipKeyEvent) => boolean) {
       keyHandler = handler
+    },
+    onSelectionChange() {
+      return { dispose() {} }
     },
     getSelection() {
       return ''
@@ -186,4 +226,44 @@ test('Ctrl+V asks the host to paste only while that host owns the chord', () => 
   assert.equal(keyHandler?.(pasteKey), true)
   assert.equal(keyHandler?.(key({ type: 'keyup', code: 'KeyV', key: 'v', ctrlKey: true })), true)
   assert.equal(pastes, 1)
+})
+
+test('Alt+ArrowUp can be intercepted for per-session history without leaking to the PTY', () => {
+  let keyHandler: ((event: ClipKeyEvent) => boolean) | undefined
+  let opened = 0
+  const term = {
+    parser: {
+      registerOscHandler() {
+        return { dispose() {} }
+      }
+    },
+    attachCustomKeyEventHandler(handler: (event: ClipKeyEvent) => boolean) {
+      keyHandler = handler
+    },
+    onSelectionChange() {
+      return { dispose() {} }
+    },
+    getSelection() {
+      return ''
+    },
+    hasSelection() {
+      return false
+    }
+  }
+  const el = {
+    addEventListener() {},
+    removeEventListener() {}
+  }
+  attachTermClipboard(term, el, {
+    write() {},
+    mac: false,
+    onSessionHistory() {
+      opened += 1
+    },
+    interceptSessionHistory: (event) => event.type === 'keydown' && event.altKey && event.key === 'ArrowUp'
+  })
+  assert.equal(keyHandler?.(key({ key: 'ArrowUp', code: 'ArrowUp', altKey: true })), false)
+  assert.equal(keyHandler?.(key({ key: 'ArrowUp', code: 'ArrowUp', altKey: true, repeat: true })), false)
+  assert.equal(keyHandler?.(key({ key: 'ArrowUp', code: 'ArrowUp', altKey: false })), true)
+  assert.equal(opened, 1)
 })

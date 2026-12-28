@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { isMac } from '../lib/platform'
+import { canBrowseSessionHistory, sessionHistoryHint } from '../lib/sessionPromptHistory'
 import { activeLive, selectedProject, store } from '../lib/store'
 import { toolLabel } from '../lib/types'
 
@@ -7,6 +9,7 @@ const emit = defineEmits<{
   close: []
   redraw: []
   scrollBottom: []
+  history: []
 }>()
 
 const props = defineProps<{
@@ -22,6 +25,8 @@ const proxyText = computed(() => {
 
 const title = computed(() => activeLive.value?.title ?? '未打开会话')
 const live = computed(() => Boolean(activeLive.value))
+const showHistory = computed(() => canBrowseSessionHistory(activeLive.value))
+const historyShortcut = computed(() => sessionHistoryHint(isMac))
 const antigravityAccount = computed(() =>
   activeLive.value?.toolId === 'antigravity' ? activeLive.value.account?.name || '账号未识别' : ''
 )
@@ -48,6 +53,14 @@ const antigravityAccount = computed(() =>
       <span class="title" :title="title">{{ title }}</span>
     </span>
     <div class="tools">
+      <button
+        v-if="showHistory"
+        type="button"
+        class="tool"
+        :disabled="loading"
+        :title="`查看当前会话独立输入历史（${historyShortcut}）`"
+        @click="emit('history')"
+      >输入历史</button>
       <button
         v-if="activeLive?.toolId === 'omp'"
         type="button"

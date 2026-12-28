@@ -22,3 +22,16 @@ test('copy is disabled without a selection', () => {
   assert.equal(items.find((item) => item.id === 'paste')?.enabled, true)
   assert.equal(items.find((item) => item.id === 'selectAll')?.enabled, true)
 })
+
+test('terminal menu optionally exposes per-session input history', () => {
+  const winItems = termMenuItems({ hasSelection: false, mac: false, canShowHistory: true })
+  const macItems = termMenuItems({ hasSelection: false, mac: true, canShowHistory: true })
+  assert.deepEqual(
+    winItems.find((item) => item.id === 'history'),
+    { id: 'history', label: '会话输入历史', hint: 'Alt+↑', enabled: true }
+  )
+  assert.deepEqual(
+    macItems.find((item) => item.id === 'history'),
+    { id: 'history', label: '会话输入历史', hint: '⌥+↑', enabled: true }
+  )
+})

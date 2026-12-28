@@ -1,4 +1,4 @@
-export type TermMenuAction = 'copy' | 'paste' | 'selectAll'
+export type TermMenuAction = 'copy' | 'paste' | 'selectAll' | 'history'
 
 export type TermMenuItem = {
   id: TermMenuAction
@@ -13,11 +13,15 @@ export function termMenuForbidden(label: string) {
   return FORBIDDEN.has(label)
 }
 
-export function termMenuItems(opts: { hasSelection: boolean; mac: boolean }): TermMenuItem[] {
+export function termMenuItems(opts: { hasSelection: boolean; mac: boolean; canShowHistory?: boolean }): TermMenuItem[] {
   const mod = opts.mac ? '⌘' : 'Ctrl'
-  return [
+  const items: TermMenuItem[] = [
     { id: 'copy', label: '复制', hint: `${mod}+C`, enabled: opts.hasSelection },
     { id: 'paste', label: '粘贴', hint: `${mod}+V`, enabled: true },
     { id: 'selectAll', label: '全选', hint: `${mod}+A`, enabled: true }
   ]
+  if (opts.canShowHistory) {
+    items.push({ id: 'history', label: '会话输入历史', hint: opts.mac ? '⌥+↑' : 'Alt+↑', enabled: true })
+  }
+  return items
 }

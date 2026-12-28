@@ -4,6 +4,11 @@ import { ompState,ompSnapshot,ompCommand,ompRespond,ompOpenConfig,ompCliLogin,me
 import { store,rememberOpened,showToast } from '../lib/store'
 import * as api from '../lib/api'
 import { presentOmpMessages } from '../lib/ompPresentation'
+import {
+  emptyComposerHistoryState,
+  navigateComposerHistory,
+  type ComposerHistoryState
+} from '../lib/sessionPromptHistory'
 import OmpMarkdown from './OmpMarkdown.vue'
 import OmpCodeBlock from './OmpCodeBlock.vue'
 import OmpToolCall from './OmpToolCall.vue'
@@ -15,7 +20,8 @@ const draft=computed({get:()=>ompState.drafts[props.runtimeId]||'',set:v=>{ompSt
 const models=ref<any[]>([]),levels=ref<string[]>([]),providers=ref<any[]>([]),entries=ref<any[]>([])
 const images=ref<{type:'image';data:string;mimeType:string}[]>([])
 const pending=ref(false),error=ref(''),follow=ref<'steer'|'followUp'>('followUp'),tab=ref<'chat'|'agents'|'tree'|'login'>('chat')
-const answers=ref<Record<string,string[]>>({}),custom=ref<Record<string,string>>({}),dialogText=ref(''),scroll=ref<HTMLElement|null>(null),file=ref<HTMLInputElement|null>(null)
+const answers=ref<Record<string,string[]>>({}),custom=ref<Record<string,string>>({}),dialogText=ref(''),scroll=ref<HTMLElement|null>(null),file=ref<HTMLInputElement|null>(null),composerEl=ref<HTMLTextAreaElement|null>(null)
+const historyState=ref<ComposerHistoryState>(emptyComposerHistoryState())
 const agentView=ref(''),selectedAgent=ref(''),steer=ref('')
 const busy=computed(()=>snap.value ? !snap.value.settled : false)
 const now=ref(Date.now()),syncing=ref(false),syncError=ref('')
@@ -43,6 +49,19 @@ onMounted(()=>{tick=setInterval(()=>{
 onUnmounted(()=>{if(tick)clearInterval(tick)})
 const dialog=computed(()=>snap.value?.dialogs[0])
 const messages=computed(()=>snap.value?.messages||[])
+const sessionPromptHistory=computed(()=>{
+  const seen=new Set<string>()
+  const out:string[]=[]
+  for(let i=messages.value.length-1;i>=0;i--){
+    const m=messages.value[i]
+    if(m.role!=='user')continue
+    const text=messageText(m.content).trim()
+    if(!text||seen.has(text))continue
+    seen.add(text)
+    out.push(text)
+  }
+  return out
+})
 const transcript=computed(()=>presentOmpMessages(messages.value,snap.value?.tools||{},snap.value?.settled??true))
 const roleLabel=(role:string)=>({user:'你',assistant:'OMP',toolResult:'工具输出',compactionSummary:'上下文摘要',system:'系统提示'} as Record<string,string>)[role]||'会话记录'
 const modelKey=computed(()=>{const m=snap.value?.state.model;return m&&!snap.value?.setupRequired?`${m.provider}/${m.id}`:''})
@@ -59,7 +78,7 @@ async function load(){
     if(snap.value?.setupRequired)await showPanel('login')
   }catch(e){error.value=String(e)}
 }
-watch(()=>props.runtimeId,()=>{images.value=[];selectedAgent.value='';agentView.value='';tab.value='chat';void load()},{immediate:true})
+watch(()=>props.runtimeId,()=>{images.value=[];selectedAgent.value='';agentView.value='';tab.value='chat';historyState.value=emptyComposerHistoryState();void load()},{immediate:true})
 watch(()=>dialog.value?.id,()=>{dialogText.value='';answers.value={};custom.value={}})
 watch(()=>[messages.value,snap.value?.tools],async()=>{const el=scroll.value;if(!el)return;const atBottom=el.scrollHeight-el.scrollTop-el.clientHeight<180;await nextTick();if(atBottom)el.scrollTop=el.scrollHeight},{deep:true})
 async function scrollToBottom(){
@@ -73,8 +92,36 @@ async function send(){
   try{
     if(!messages.value.some(m=>m.role==='user'))await command({type:'set_session_name',name:message.trim().slice(0,48)||'图片会话'})
     await command({type:'prompt',message,images:attachments,...(busy.value?{streamingBehavior:follow.value}:{})})
-    draft.value='';images.value=[]
+    draft.value='';images.value=[];historyState.value=emptyComposerHistoryState()
   }catch{}finally{pending.value=false}
+}
+function onComposerInput(){
+  historyState.value=emptyComposerHistoryState()
+}
+function onComposerKeydown(event:KeyboardEvent){
+  if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return
+  if(event.key!=='ArrowUp'&&event.key!=='ArrowDown')return
+  const el=event.target as HTMLTextAreaElement|null
+  if(!el)return
+  const next=navigateComposerHistory({
+    direction:event.key==='ArrowUp'?'up':'down',
+    value:draft.value,
+    selectionStart:el.selectionStart??0,
+    selectionEnd:el.selectionEnd??0,
+    history:sessionPromptHistory.value,
+    state:historyState.value
+  })
+  if(!next)return
+  event.preventDefault()
+  draft.value=next.value
+  historyState.value=next.state
+  void nextTick(()=>{
+    const pos=event.key==='ArrowUp'?0:next.value.length
+    el.setSelectionRange(pos,pos)
+  })
+}
+function focusComposer(){
+  composerEl.value?.focus()
 }
 async function attach(files:FileList|null){
   for(const f of Array.from(files||[])){
@@ -103,7 +150,7 @@ async function cliLogin(){
 }
 function toggleAnswer(q:any,label:string){const old=answers.value[q.id]||[];answers.value[q.id]=q.multi?(old.includes(label)?old.filter(x=>x!==label):[...old,label]):[label]}
 async function submitAsk(){await respond({answers:(dialog.value?.questions||[]).map((q:any)=>({id:q.id,selectedOptions:answers.value[q.id]||[],customInput:custom.value[q.id]||''}))})}
-defineExpose({scrollToBottom})
+defineExpose({scrollToBottom,focusComposer})
 </script>
 
 <template>
@@ -151,7 +198,7 @@ defineExpose({scrollToBottom})
     </section>
     <footer class="omp-composer">
       <div v-if="images.length" class="omp-attachments"><button v-for="(im,i) in images" :key="i" @click="images.splice(i,1)"><img :src="`data:${im.mimeType};base64,${im.data}`" alt="待发送图片" />移除</button></div>
-      <textarea v-model="draft" aria-label="发送给 OMP" placeholder="发送消息，Shift+Enter 换行" :disabled="!snap?.info.alive||snap?.setupRequired" @keydown.enter.exact.prevent="send" @paste="event=>{if(event.clipboardData?.files.length){event.preventDefault();void attach(event.clipboardData.files)}}" />
+      <textarea ref="composerEl" v-model="draft" aria-label="发送给 OMP" placeholder="发送消息，Shift+Enter 换行，↑↓ 翻本会话历史" :disabled="!snap?.info.alive||snap?.setupRequired" @input="onComposerInput" @keydown="onComposerKeydown" @keydown.enter.exact.prevent="send" @paste="event=>{if(event.clipboardData?.files.length){event.preventDefault();void attach(event.clipboardData.files)}}" />
       <div class="composer-actions"><input ref="file" hidden type="file" accept="image/*" multiple @change="attach(($event.target as HTMLInputElement).files)" /><button class="btn btn-ghost btn-small" @click="file?.click()">添加图片</button><select v-if="busy" v-model="follow" aria-label="运行中消息处理"><option value="followUp">排队跟进</option><option value="steer">引导当前任务</option></select><button v-if="busy" class="btn btn-ghost btn-small" @click="command({type:'abort'}).catch(()=>{})">停止</button><button class="btn btn-primary btn-small" :disabled="pending||!snap?.info.alive||snap?.setupRequired||(!draft.trim()&&!images.length)" @click="send">{{ pending?'提交中…':busy?'发送跟进':'发送' }}</button></div>
     </footer>
   </section>

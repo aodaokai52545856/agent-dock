@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import CiteTurnDialog from './components/CiteTurnDialog.vue'
+import SessionHistoryDialog from './components/SessionHistoryDialog.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import AppExitDialog from './components/AppExitDialog.vue'
 import DocRail from './components/DocRail.vue'
@@ -26,8 +27,9 @@ import WindowResizeFrame from './components/WindowResizeFrame.vue'
 import TitleBar from './components/TitleBar.vue'
 import DshWebPane from './components/DshWebPane.vue'
 import OmpPane from './components/OmpPane.vue'
-import { startOmpService, stopOmpService } from './lib/omp'
+import { messageText, ompState, startOmpService, stopOmpService } from './lib/omp'
 import { rememberOmpMode } from './lib/ompMode'
+import { canBrowseSessionHistory, shouldOpenSessionHistory } from './lib/sessionPromptHistory'
 import TerminalPane from './components/TerminalPane.vue'
 import TextConvertFab from './components/TextConvertFab.vue'
 import UsagePane from './components/UsagePane.vue'
@@ -114,8 +116,8 @@ watch(renamingId, (id, prev) => {
 })
 const projectDialog = ref<{ stopSave: () => void } | null>(null)
 const settingsDialog = ref<{ stopSave: () => void } | null>(null)
-const termRef = ref<{ dispose: (id: string) => void; fitActive: (force?: boolean) => void; redrawActive: () => Promise<void>; scrollToBottom: () => void } | null>(null)
-const ompRef = ref<{ scrollToBottom: () => Promise<void> } | null>(null)
+const termRef = ref<{ dispose: (id: string) => void; fitActive: (force?: boolean) => void; focusActive: () => void; redrawActive: () => Promise<void>; scrollToBottom: () => void } | null>(null)
+const ompRef = ref<{ scrollToBottom: () => Promise<void>; focusComposer: () => void } | null>(null)
 const consoleWs = ref<HTMLElement | null>(null)
 const bridgeWs = ref<HTMLElement | null>(null)
 const paneLoading = ref(false)
@@ -128,6 +130,67 @@ const previewDoc = ref<SessionDoc | null>(null)
 const previewOpen = ref(false)
 const citeOpen = ref(false)
 const citeSession = ref<{ sessionId: string; toolId: ToolId; title: string } | null>(null)
+const historyOpen = ref(false)
+
+const activeOmpPrompts = computed(() => {
+  const live = activeLive.value
+  if (!live || live.kind !== 'ompRpc') return []
+  const msgs = ompState.sessions[live.ptyId]?.messages ?? []
+  return msgs
+    .filter((item) => item.role === 'user')
+    .map((item) => messageText(item.content).trim())
+    .filter(Boolean)
+    .reverse()
+})
+
+function hasBlockingModal() {
+  return (
+    projectOpen.value ||
+    settingsOpen.value ||
+    versionOpen.value ||
+    ccswitchOpen.value ||
+    antigravityToolsInstallOpen.value ||
+    accountOpen.value ||
+    claudeAccountOpen.value ||
+    antigravityAccountOpen.value ||
+    Boolean(claudeContinuation.value) ||
+    deepseekOpen.value ||
+    confirmOpen.value ||
+    newSessionOpen.value ||
+    previewOpen.value ||
+    citeOpen.value
+  )
+}
+
+function openSessionHistory() {
+  if (store.appMode !== 'console' || hasBlockingModal()) return
+  if (!canBrowseSessionHistory(activeLive.value)) return
+  historyOpen.value = true
+}
+
+function closeSessionHistory() {
+  if (!historyOpen.value) return
+  historyOpen.value = false
+  void nextTick(() => {
+    requestAnimationFrame(() => {
+      if (store.appMode !== 'console') return
+      if (activeLive.value?.kind === 'ompRpc') ompRef.value?.focusComposer()
+      else termRef.value?.focusActive()
+    })
+  })
+}
+
+function onGlobalHistoryKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || !shouldOpenSessionHistory(event)) return
+  if (historyOpen.value) {
+    event.preventDefault()
+    closeSessionHistory()
+    return
+  }
+  if (store.appMode !== 'console' || hasBlockingModal() || !canBrowseSessionHistory(activeLive.value)) return
+  event.preventDefault()
+  openSessionHistory()
+}
 
 const removingProject = computed(() => store.projects.find((item) => item.id === removingId.value))
 
@@ -152,6 +215,7 @@ onMounted(() => {
   })
   window.addEventListener('focus', refreshAfterWindowFocus)
   window.addEventListener('blur', markWindowBlurred)
+  window.addEventListener('keydown', onGlobalHistoryKey)
 })
 
 onUnmounted(() => {
@@ -159,6 +223,7 @@ onUnmounted(() => {
   stopOmpService()
   window.removeEventListener('focus', refreshAfterWindowFocus)
   window.removeEventListener('blur', markWindowBlurred)
+  window.removeEventListener('keydown', onGlobalHistoryKey)
 })
 
 async function onSelectProject(id: string) {
@@ -255,6 +320,7 @@ watch(
 watch(
   () => store.activePtyId,
   async (id) => {
+    historyOpen.value = false
     if (!id || paneLoading.value || store.appMode !== 'console') return
     await finishPaneReady()
   }
@@ -822,6 +888,7 @@ const confirmCopy = () => {
             @close="askClose"
             @redraw="redrawTerminal"
             @scroll-bottom="scrollOmpToBottom"
+            @history="openSessionHistory"
           />
           <div class="term-stack">
             <div class="term-under" :class="{ 'is-covered': isDshWeb(activeLive) || activeLive?.kind === 'ompRpc' }">
@@ -831,6 +898,7 @@ const confirmCopy = () => {
                 :loading-text="paneLoadingText"
                 :font-size="store.settings.terminalFontSize"
                 @start="onEmptyStart"
+                @history="openSessionHistory"
               />
             </div>
             <div v-if="activeLive?.kind === 'ompRpc'" class="omp-over" :style="{right:docRailPaneWidth()+'px'}"><OmpPane ref="ompRef" :runtime-id="activeLive.ptyId" /></div>
@@ -966,6 +1034,16 @@ const confirmCopy = () => {
       :session-id="citeSession?.sessionId ?? ''"
       :session-title="citeSession?.title ?? ''"
       @close="citeOpen = false"
+    />
+    <SessionHistoryDialog
+      :open="historyOpen"
+      :project-id="activeLive?.projectId || store.selectedProjectId"
+      :pty-id="activeLive?.ptyId || ''"
+      :tool-id="activeLive?.toolId ?? store.selectedTool"
+      :session-id="activeLive?.sessionId || ''"
+      :session-title="activeLive?.title || ''"
+      :local-prompts="activeOmpPrompts"
+      @close="closeSessionHistory"
     />
     <ConfirmDialog
       :open="confirmOpen"

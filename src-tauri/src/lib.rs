@@ -55,7 +55,7 @@ use claude_accounts::ClaudeAccountList;
 use grok_accounts::GrokAccountList;
 use grok_spend::GrokSpend;
 use grok_usage::GrokUsage;
-use session_cite::{SessionDoc, SessionDocBody, SessionTurn};
+use session_cite::{SessionDoc, SessionDocBody, SessionPrompt, SessionTurn};
 use tools::update::{ToolVersionInfo, UpgradeResult};
 use app_update::{AppUpdateInfo, AppUpgradeResult};
 use tools::{BinaryProbe, SessionRow, ToolId};
@@ -578,6 +578,20 @@ async fn list_session_turns(
     })
     .await
     .map_err(|err| format!("读取会话片段失败：{err}"))?
+}
+
+#[tauri::command]
+async fn list_session_prompts(
+    app: AppHandle,
+    project_id: String,
+    tool_id: ToolId,
+    session_id: String,
+) -> Result<Vec<SessionPrompt>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session_cite::list_session_prompts(&app, &project_id, tool_id, &session_id)
+    })
+    .await
+    .map_err(|err| format!("读取会话输入历史失败：{err}"))?
 }
 
 #[tauri::command]
@@ -1391,6 +1405,7 @@ pub fn run() {
             read_session_doc,
             open_session_html,
             list_session_turns,
+            list_session_prompts,
             rename_session,
             delete_session,
             pty_open,

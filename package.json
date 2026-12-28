@@ -1,7 +1,7 @@
 {
   "name": "agent-dock",
   "private": true,
-  "version": "0.1.34",
+  "version": "0.1.35",
   "type": "module",
   "scripts": {
     "test:posttool": "node --experimental-strip-types src/lib/posttool/model.test.ts && node --test src-tauri/src/posttool/history/apifox_projection.test.mjs src-tauri/src/posttool/history/read_collections.test.mjs",
@@ -26,7 +26,7 @@
     "test:flow": "node --experimental-strip-types src/lib/flow/envelope.test.ts && node --experimental-strip-types src/lib/flow/engine.test.ts && node --experimental-strip-types src/lib/flow/model.test.ts && node --experimental-strip-types src/lib/flow/ptyWait.test.ts && node --experimental-strip-types src/lib/flow/roles.test.ts && node --experimental-strip-types src/lib/flow/channels.test.ts && node --experimental-strip-types src/lib/flow/chartLayout.test.ts && node --experimental-strip-types src/lib/flow/inspector.test.ts && node --experimental-strip-types src/lib/flow/contract.test.ts && node --experimental-strip-types src/lib/flow/taskRun.test.ts && node --experimental-strip-types src/lib/flow/flowFiles.test.ts && node --experimental-strip-types src/lib/flow/lessons.test.ts && node --experimental-strip-types src/lib/flow/experience.test.ts && node --experimental-strip-types src/lib/flow/session.test.ts && node --experimental-strip-types src/lib/flow/exits.test.ts && node --experimental-strip-types src/lib/flow/scripts.test.ts && node --experimental-strip-types src/lib/flow/preflight.test.ts && node --experimental-strip-types src/lib/flow/routing.test.ts",
     "test:usage": "node --experimental-strip-types src/lib/grokUsage.test.ts && node --experimental-strip-types src/lib/grokSpend.test.ts && node --experimental-strip-types src/lib/dshBalance.test.ts && node --experimental-strip-types src/lib/usage.test.ts",
     "test:appearance": "node --experimental-strip-types src/lib/appearance.test.ts && node --experimental-strip-types src/lib/uiGlass.test.ts",
-    "test:cite": "node --experimental-strip-types src/lib/sessionCite.test.ts && node --experimental-strip-types src/lib/markdown.test.ts && node --experimental-strip-types src/lib/docPreview.test.ts",
+    "test:cite": "node --experimental-strip-types src/lib/sessionCite.test.ts && node --experimental-strip-types src/lib/sessionPromptHistory.test.ts && node --experimental-strip-types src/lib/markdown.test.ts && node --experimental-strip-types src/lib/docPreview.test.ts",
     "test:convert": "node --experimental-strip-types src/lib/textConvert.test.ts",
     "test:ccswitch": "node --experimental-strip-types src/lib/ccswitch.test.ts",
     "test:claude": "node --experimental-strip-types src/lib/claudeAccounts.test.ts",

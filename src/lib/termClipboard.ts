@@ -17,6 +17,7 @@ export type ClipKeyEvent = {
   altKey: boolean
   repeat?: boolean
   preventDefault?: () => void
+  stopPropagation?: () => void
 }
 
 export type ClipboardPaste = {
@@ -30,6 +31,10 @@ export type ResolvedPaste =
   | { kind: 'image'; sequence: string }
   | { kind: 'skip' }
 
+export type ClipMouseEvent = {
+  button: number
+}
+
 export type ClipTerm = {
   parser: {
     registerOscHandler: (
@@ -38,13 +43,22 @@ export type ClipTerm = {
     ) => { dispose: () => void }
   }
   attachCustomKeyEventHandler: (handler: (event: ClipKeyEvent) => boolean) => void
+  onSelectionChange: (callback: () => void) => { dispose: () => void }
   getSelection: () => string
   hasSelection: () => boolean
 }
 
 export type ClipSurface = {
-  addEventListener: (type: string, callback: () => void) => void
-  removeEventListener: (type: string, callback: () => void) => void
+  addEventListener: (
+    type: 'mousedown' | 'mouseup',
+    callback: (event: ClipMouseEvent) => void,
+    capture?: boolean
+  ) => void
+  removeEventListener: (
+    type: 'mousedown' | 'mouseup',
+    callback: (event: ClipMouseEvent) => void,
+    capture?: boolean
+  ) => void
 }
 
 function padBase64(value: string) {
@@ -140,6 +154,8 @@ export function attachTermClipboard(
     mac: boolean
     onPaste?: () => void
     interceptPaste?: (event: ClipKeyEvent) => boolean
+    onSessionHistory?: () => void
+    interceptSessionHistory?: (event: ClipKeyEvent) => boolean
   }
 ) {
   let disposed = false
@@ -162,18 +178,47 @@ export function attachTermClipboard(
       if (!event.repeat) hooks.onPaste()
       return false
     }
+    if (hooks.onSessionHistory && hooks.interceptSessionHistory?.(event)) {
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      if (!event.repeat) hooks.onSessionHistory()
+      return false
+    }
     return true
   })
-  const onMouseUp = () => {
+  let primaryDown = false
+  let selectionDirty = false
+  const offSelection = term.onSelectionChange(() => {
+    if (!term.hasSelection()) {
+      selectionDirty = false
+      return
+    }
+    if (primaryDown) selectionDirty = true
+  })
+  // Capture mousedown before xterm updates the selection on double/triple click,
+  // and only auto-copy when that primary-button gesture actually changed it.
+  const onMouseDown = (event: ClipMouseEvent) => {
     if (disposed) return
+    primaryDown = event.button === 0
+    selectionDirty = false
+  }
+  const onMouseUp = (event: ClipMouseEvent) => {
+    if (disposed) return
+    const shouldCopy = primaryDown && selectionDirty && event.button === 0
+    primaryDown = false
+    selectionDirty = false
+    if (!shouldCopy) return
     const text = term.getSelection()
     if (text) hooks.write(text)
   }
+  el.addEventListener('mousedown', onMouseDown, true)
   el.addEventListener('mouseup', onMouseUp)
   return {
     dispose() {
       disposed = true
       offOsc.dispose()
+      offSelection.dispose()
+      el.removeEventListener('mousedown', onMouseDown, true)
       el.removeEventListener('mouseup', onMouseUp)
     }
   }

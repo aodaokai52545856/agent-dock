@@ -55,6 +55,16 @@ pub struct SessionTurn {
     pub working: bool,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPrompt {
+    pub id: String,
+    pub round: usize,
+    pub excerpt: String,
+    pub text: String,
+    pub updated_at: i64,
+}
+
 pub fn list_session_docs(
     app: &AppHandle,
     project_id: &str,
@@ -106,6 +116,17 @@ pub fn list_session_turns(
     let state = state::load_state(app)?;
     let project = state::find_project(&state, project_id)?;
     list_session_turns_for(project, tool_id, session_id)
+}
+
+pub fn list_session_prompts(
+    app: &AppHandle,
+    project_id: &str,
+    tool_id: ToolId,
+    session_id: &str,
+) -> Result<Vec<SessionPrompt>, String> {
+    let state = state::load_state(app)?;
+    let project = state::find_project(&state, project_id)?;
+    crate::session_artifacts::list_prompts(app, project, tool_id, session_id)
 }
 
 pub(crate) fn list_session_docs_for(

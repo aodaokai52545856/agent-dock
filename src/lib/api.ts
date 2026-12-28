@@ -36,6 +36,7 @@ import type {
   SessionDoc,
   SessionDocBody,
   SessionListResult,
+  SessionPrompt,
   SessionTurn,
   ToolId,
   ToolProbeMap,
@@ -278,6 +279,27 @@ function previewTurns(toolId: ToolId): SessionTurn[] {
   ]
 }
 
+function previewPrompts(toolId: ToolId): SessionPrompt[] {
+  if (toolId === 'dsh') return []
+  const now = Date.now()
+  return [
+    {
+      id: 'p-2',
+      round: 2,
+      excerpt: '把状态栏文案写短一点，顺便补上单元测试',
+      text: '把状态栏文案写短一点，顺便补上单元测试',
+      updatedAt: now - 30_000
+    },
+    {
+      id: 'p-1',
+      round: 1,
+      excerpt: '排查窗口圆角和毛玻璃在浅色主题下的对比度问题',
+      text: '排查窗口圆角和毛玻璃在浅色主题下的对比度问题\n重点看侧栏与悬浮框边界',
+      updatedAt: now - 180_000
+    }
+  ]
+}
+
 export async function listSessionDocs(
   projectId: string,
   toolId: ToolId,
@@ -304,6 +326,15 @@ export async function listSessionTurns(
 ): Promise<SessionTurn[]> {
   if (!isTauri) return previewTurns(toolId)
   return invoke('list_session_turns', { projectId, toolId, sessionId })
+}
+
+export async function listSessionPrompts(
+  projectId: string,
+  toolId: ToolId,
+  sessionId: string
+): Promise<SessionPrompt[]> {
+  if (!isTauri) return previewPrompts(toolId)
+  return invoke('list_session_prompts', { projectId, toolId, sessionId })
 }
 
 export async function renameSession(
