@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use crate::path_norm::normalize_path;
 use crate::state::{self, Project};
 use crate::tools::{self, ToolId, file_mtime_millis, first_string, truncate_title};
@@ -11,6 +12,7 @@ use tauri::AppHandle;
 
 const JSONL_BYTE_CAP: u64 = 8 * 1024 * 1024;
 const DOC_BYTE_CAP: u64 = 1_500_000;
+const DOC_ASSET_BYTE_CAP: u64 = 16 * 1024 * 1024;
 const MAX_DOCS: usize = 80;
 const MAX_TURNS: usize = 80;
 const MAX_TURN_CHARS: usize = 20_000;
@@ -81,6 +83,19 @@ pub fn read_session_doc(app: &AppHandle, project_id: &str, path: &str) -> Result
     let project = state::find_project(&state, project_id)?;
     if let Some(body) = crate::session_artifacts::read(app, project, path)? { return Ok(body); }
     read_session_doc_with_reference(project, path, |file| crate::session_artifacts::is_referenced(app, project, file))
+}
+
+pub fn read_session_doc_asset(
+    app: &AppHandle,
+    project_id: &str,
+    doc_path: &str,
+    asset_ref: &str,
+) -> Result<String, String> {
+    let state = state::load_state(app)?;
+    let project = state::find_project(&state, project_id)?;
+    read_session_doc_asset_with_reference(project, doc_path, asset_ref, |file| {
+        crate::session_artifacts::is_referenced(app, project, file)
+    })
 }
 
 pub fn open_session_html(app: &AppHandle, project_id: &str, path: &str) -> Result<(), String> {
@@ -235,6 +250,112 @@ fn read_session_doc_with_reference(
         path: raw.to_string_lossy().into_owned(),
         text,
     })
+}
+
+fn image_mime_for_path(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        "ico" => Some("image/x-icon"),
+        "bmp" => Some("image/bmp"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn resolve_asset_candidate(doc_dir: &Path, asset_ref: &str) -> Result<PathBuf, String> {
+    let trimmed = asset_ref.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+        return Err("无效的图片地址".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("file://") {
+        let url = tauri::Url::parse(trimmed).map_err(|_| "无效的本地图片地址".to_string())?;
+        return url.to_file_path().map_err(|_| "无效的本地图片路径".to_string());
+    }
+    if lower.starts_with("http:")
+        || lower.starts_with("https:")
+        || lower.starts_with("data:")
+        || lower.starts_with("blob:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("about:")
+    {
+        return Err("只允许读取本地图片资源".into());
+    }
+    let clean = trimmed.split(['?', '#']).next().unwrap_or("").trim();
+    if clean.is_empty() {
+        return Err("无效的图片地址".into());
+    }
+    let decoded = percent_decode_utf8(clean);
+    let rel = PathBuf::from(decoded);
+    Ok(if rel.is_absolute() { rel } else { doc_dir.join(rel) })
+}
+
+fn path_within_dir(file: &Path, dir: &Path) -> bool {
+    let file_norm = normalize_path(&file.to_string_lossy());
+    let dir_norm = normalize_path(&dir.to_string_lossy());
+    file_norm == dir_norm || file_norm.starts_with(&(dir_norm + "/"))
+}
+
+fn read_session_doc_asset_with_reference(
+    project: &Project,
+    doc_path: &str,
+    asset_ref: &str,
+    referenced: impl FnOnce(&Path) -> Result<bool, String>,
+) -> Result<String, String> {
+    let doc_file = checked_document_file(project, Path::new(doc_path.trim()), referenced)?;
+    let doc_dir = doc_file
+        .parent()
+        .ok_or_else(|| "无法定位文档所在目录".to_string())?
+        .canonicalize()
+        .map_err(|_| "无法定位文档所在目录".to_string())?;
+
+    let candidate = resolve_asset_candidate(&doc_dir, asset_ref)?;
+    let asset_file = candidate.canonicalize().map_err(|_| "图片不存在或无法访问".to_string())?;
+    if !asset_file.is_file() {
+        return Err("图片不存在或无法访问".into());
+    }
+    if !path_within_dir(&asset_file, &doc_dir) && !path_allowed(&asset_file, project) {
+        return Err("只能读取文档同目录或项目允许范围内的图片".into());
+    }
+    let mime = image_mime_for_path(&asset_file).ok_or_else(|| "不支持的图片格式".to_string())?;
+    let meta = fs::metadata(&asset_file).map_err(|err| format!("读取图片失败：{err}"))?;
+    if meta.len() > DOC_ASSET_BYTE_CAP {
+        return Err("图片体积过大，无法内联预览".into());
+    }
+    let bytes = fs::read(&asset_file).map_err(|err| format!("读取图片失败：{err}"))?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
 }
 
 fn collect_grok_docs(session_dir: &Path, session_id: &str, project_cwd: &str) -> Vec<SessionDoc> {
@@ -1325,6 +1446,84 @@ mod tests {
         let err = read_session_doc_for(&project(project_root.as_path()), &outside.to_string_lossy())
             .unwrap_err();
         assert!(err.contains("只能读取"));
+    }
+
+    #[test]
+    fn doc_asset_reads_relative_sibling_and_blocks_escape_or_non_image() {
+        let dir = tempdir().unwrap();
+        let project_root = dir.path().join("proj");
+        let external_dir = dir.path().join("external-report");
+        let sub_dir = external_dir.join("assets");
+        fs::create_dir_all(&project_root).unwrap();
+        fs::create_dir_all(&sub_dir).unwrap();
+        let proj = project(&project_root);
+
+        let html = external_dir.join("preview.html");
+        fs::write(&html, "<img src=\"./icon.png\">").unwrap();
+        let png = external_dir.join("icon.png");
+        fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let spaced = sub_dir.join("demo 图标.svg");
+        fs::write(&spaced, b"<svg/>").unwrap();
+        let secret_txt = external_dir.join(".env");
+        fs::write(&secret_txt, "SECRET=1").unwrap();
+        let parent_img = dir.path().join("outside.png");
+        fs::write(&parent_img, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let ref_ok = |p: &Path| Ok(p == html);
+        let data_url = read_session_doc_asset_with_reference(
+            &proj,
+            &html.to_string_lossy(),
+            "./icon.png?v=1#top",
+            ref_ok,
+        )
+        .unwrap();
+        assert!(data_url.starts_with("data:image/png;base64,"));
+
+        let svg_url = read_session_doc_asset_with_reference(
+            &proj,
+            &html.to_string_lossy(),
+            "assets/demo%20%E5%9B%BE%E6%A0%87.svg",
+            ref_ok,
+        )
+        .unwrap();
+        assert!(svg_url.starts_with("data:image/svg+xml;base64,"));
+
+        let file_url = tauri::Url::from_file_path(&png).unwrap().to_string();
+        assert!(read_session_doc_asset_with_reference(
+            &proj,
+            &html.to_string_lossy(),
+            &file_url,
+            ref_ok,
+        )
+        .unwrap()
+        .starts_with("data:image/png;base64,"));
+
+        // Must reject non-image files even in the same directory
+        assert!(read_session_doc_asset_with_reference(
+            &proj,
+            &html.to_string_lossy(),
+            "./.env",
+            ref_ok,
+        )
+        .is_err());
+
+        // Must reject path traversal outside external_dir when not under project_root
+        assert!(read_session_doc_asset_with_reference(
+            &proj,
+            &html.to_string_lossy(),
+            "../outside.png",
+            ref_ok,
+        )
+        .is_err());
+
+        // Must reject remote URLs
+        assert!(read_session_doc_asset_with_reference(
+            &proj,
+            &html.to_string_lossy(),
+            "https://example.com/a.png",
+            ref_ok,
+        )
+        .is_err());
     }
 
     #[test]

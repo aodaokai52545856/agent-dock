@@ -17,6 +17,111 @@ export function docFileFormat(path: string) {
   return null
 }
 
+export function isLocalDocAssetRef(raw: string | null | undefined): boolean {
+  const value = (raw || '').trim()
+  if (!value || value.startsWith('#') || value.startsWith('//')) return false
+  if (/^file:\/\//i.test(value)) return true
+  return !/^(?:data|blob|https?|javascript|about|mailto|tel):/i.test(value)
+}
+
+// Resolve local relative/file image URLs inside the opaque data: iframe by asking the
+// parent reader to load authorized sibling/project images as data:image/* URIs.
+export const htmlAssetBridge = `<script>
+(() => {
+  const cache = new Map()
+  const pending = new Map()
+  const latestRef = new WeakMap()
+  const desc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')
+
+  function isLocalRef(raw) {
+    const value = String(raw || '').trim()
+    if (!value || value.startsWith('#') || value.startsWith('//')) return false
+    if (/^file:\\/\\//i.test(value)) return true
+    return !/^(?:data|blob|https?|javascript|about|mailto|tel):/i.test(value)
+  }
+
+  function applyResolved(img, url) {
+    if (!url || !desc?.set) return
+    desc.set.call(img, url)
+  }
+
+  function requestAsset(img, raw) {
+    const ref = String(raw || '').trim()
+    if (!isLocalRef(ref)) {
+      latestRef.delete(img)
+      return false
+    }
+    latestRef.set(img, ref)
+    if (cache.has(ref)) {
+      applyResolved(img, cache.get(ref))
+      return true
+    }
+    let waiters = pending.get(ref)
+    if (!waiters) {
+      waiters = new Set()
+      pending.set(ref, waiters)
+      parent.postMessage({ type: 'ad-html-asset', ref }, '*')
+    }
+    waiters.add(img)
+    return true
+  }
+
+  if (desc?.set && desc?.get) {
+    Object.defineProperty(HTMLImageElement.prototype, 'src', {
+      configurable: true,
+      enumerable: desc.enumerable,
+      get() { return desc.get.call(this) },
+      set(val) {
+        if (!requestAsset(this, val)) desc.set.call(this, val)
+      }
+    })
+  }
+
+  function inspectImg(img) {
+    const attr = img.getAttribute('src')
+    if (isLocalRef(attr)) requestAsset(img, attr)
+  }
+
+  function scan(node) {
+    if (!node || node.nodeType !== 1) return
+    if (node.tagName === 'IMG') inspectImg(node)
+    if (node.querySelectorAll) {
+      for (const img of node.querySelectorAll('img[src]')) inspectImg(img)
+    }
+  }
+
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.type === 'attributes') {
+        if (record.target?.nodeType === 1 && record.target.tagName === 'IMG') inspectImg(record.target)
+      } else {
+        for (const added of record.addedNodes) scan(added)
+      }
+    }
+  })
+  observer.observe(document.documentElement, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['src']
+  })
+  document.addEventListener('DOMContentLoaded', () => scan(document.documentElement), { once: true })
+
+  window.addEventListener('message', event => {
+    const msg = event.data
+    if (event.source !== parent || msg?.type !== 'ad-html-asset-result' || typeof msg.ref !== 'string') return
+    const url = typeof msg.dataUrl === 'string' && msg.dataUrl.startsWith('data:image/') ? msg.dataUrl : null
+    cache.set(msg.ref, url)
+    const waiters = pending.get(msg.ref)
+    pending.delete(msg.ref)
+    if (!waiters || !url) return
+    for (const img of waiters) {
+      if (latestRef.get(img) === msg.ref) applyResolved(img, url)
+    }
+  })
+})()
+</script>`
+
 // A data document has its own opaque origin and resolves fragment links inside the report.
 // Place the policy before the reader controls and the report's own inline scripts.
 export function htmlPreviewUrl(text: string): Promise<string> {
@@ -26,7 +131,7 @@ export function htmlPreviewUrl(text: string): Promise<string> {
     const reader = new FileReader()
     reader.onload = () => resolve(reader.result as string)
     reader.onerror = () => reject(new Error('无法加载 HTML 预览。'))
-    reader.readAsDataURL(new Blob([header, htmlZoomInput, text], { type: 'text/html;charset=utf-8' }))
+    reader.readAsDataURL(new Blob([header, htmlZoomInput, htmlAssetBridge, text], { type: 'text/html;charset=utf-8' }))
   })
 }
 

@@ -314,6 +314,15 @@ export async function readSessionDoc(projectId: string, path: string): Promise<S
   return invoke('read_session_doc', { projectId, path })
 }
 
+export async function readSessionDocAsset(
+  projectId: string,
+  docPath: string,
+  assetRef: string
+): Promise<string> {
+  if (!isTauri) throw new Error('浏览器预览模式不支持读取本地图片。')
+  return invoke('read_session_doc_asset', { projectId, docPath, assetRef })
+}
+
 export async function openSessionHtml(projectId: string, path: string): Promise<void> {
   if (!isTauri) throw new Error('请在 Agent Dock 桌面端打开本地文件。')
   return invoke('open_session_html', { projectId, path })

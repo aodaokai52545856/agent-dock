@@ -34,22 +34,56 @@ def write_ico(path: Path, images: list[tuple[int, bytes]]) -> None:
     path.write_bytes(data)
 
 
+def make_rounded_mask(size: int, radius: float, inset: float = 0.0) -> Image.Image:
+    scale = 4
+    hi = size * scale
+    pad = round(inset * scale)
+    r = max(0, round((radius - inset) * scale))
+    mask = Image.new("L", (hi, hi), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (pad, pad, hi - 1 - pad, hi - 1 - pad), radius=r, fill=255
+    )
+    return mask.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def apply_squircle_and_rim(image: Image.Image) -> Image.Image:
+    """Apply anti-aliased 22% squircle mask and subtle inner edge rim for dark-surface contrast."""
+    size = image.size[0]
+    radius = size * 0.22
+    outer_mask = make_rounded_mask(size, radius, inset=0.0)
+
+    # Subtle 1px-equivalent inner highlight rim (stronger at top, softer at bottom)
+    rim_width = max(1.0, size * 0.0045)
+    inner_mask = make_rounded_mask(size, radius, inset=rim_width)
+    rim_ring = ImageChops.subtract(outer_mask, inner_mask)
+
+    rim_grad = Image.new("RGBA", (1, size))
+    gpx = rim_grad.load()
+    for y in range(size):
+        t = y / max(1, size - 1)
+        alpha = round((0.18 * (1.0 - t) + 0.06 * t) * 255)
+        gpx[0, y] = (232, 245, 244, alpha)
+    rim_fill = rim_grad.resize((size, size), Image.Resampling.BILINEAR)
+
+    rim_layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    rim_layer.paste(rim_fill, (0, 0), rim_ring)
+
+    result = image.copy()
+    result.alpha_composite(rim_layer)
+    result.putalpha(ImageChops.multiply(result.getchannel("A"), outer_mask))
+    return result
+
+
 def load_master() -> Image.Image:
     with Image.open(MASTER) as image:
         side = max(image.size)
-        tile = ImageOps.pad(image.convert("RGBA"), (side, side), color=(0, 0, 0, 0))
-
-    # Match the 22% corner radius of the approved Folded Sail preview.
-    mask = Image.new("L", tile.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle(
-        (0, 0, side - 1, side - 1), radius=round(side * 0.22), fill=255
-    )
-    tile.putalpha(ImageChops.multiply(tile.getchannel("A"), mask))
-    return tile
+        return ImageOps.pad(image.convert("RGBA"), (side, side), color=(0, 0, 0, 0))
 
 
 def encode_png(master: Image.Image, size: int) -> bytes:
+    # Resize full-bleed artwork first, then apply crisp per-size squircle mask and subtle rim.
     image = master.resize((size, size), Image.Resampling.LANCZOS)
+    image = apply_squircle_and_rim(image)
     buffer = BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()

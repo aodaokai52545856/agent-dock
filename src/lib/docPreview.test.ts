@@ -5,6 +5,8 @@ import {
   DOC_PREVIEW_DEFAULT_W,
   clampDocPreviewSize,
   docFileFormat,
+  htmlAssetBridge,
+  isLocalDocAssetRef,
   nextDocPreviewSize,
   parseDocPreviewSize
 } from './docPreview.ts'
@@ -64,4 +66,19 @@ test('se and w edges grow and shrink from the drag delta', () => {
   const start = { w: 1000, h: 600 }
   assert.deepEqual(nextDocPreviewSize(start, 'se', 40, 20, 1600, 1000), { w: 1040, h: 620 })
   assert.deepEqual(nextDocPreviewSize(start, 'w', 80, 0, 1600, 1000), { w: 920, h: 600 })
+})
+
+test('detects local document image references without touching data or web URLs', () => {
+  assert.equal(isLocalDocAssetRef('./proto-b-signal-harbor.png'), true)
+  assert.equal(isLocalDocAssetRef('assets/demo.svg'), true)
+  assert.equal(isLocalDocAssetRef('../images/shot.webp?v=2'), true)
+  assert.equal(isLocalDocAssetRef('file:///C:/Users/test/a.png'), true)
+  assert.equal(isLocalDocAssetRef('data:image/png;base64,AAA'), false)
+  assert.equal(isLocalDocAssetRef('blob:null/123'), false)
+  assert.equal(isLocalDocAssetRef('https://example.com/a.png'), false)
+  assert.equal(isLocalDocAssetRef('http://localhost/a.png'), false)
+  assert.equal(isLocalDocAssetRef('//cdn.example.com/a.png'), false)
+  assert.equal(isLocalDocAssetRef('#section'), false)
+  assert.equal(isLocalDocAssetRef(''), false)
+  assert.equal(htmlAssetBridge.includes('ad-html-asset'), true)
 })

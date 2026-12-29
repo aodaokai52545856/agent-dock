@@ -6,6 +6,7 @@ import {
   DOC_PREVIEW_EDGES,
   docFileFormat,
   htmlPreviewUrl,
+  isLocalDocAssetRef,
   loadDocPreviewSize,
   nextDocPreviewSize,
   saveDocPreviewSize,
@@ -124,6 +125,7 @@ watch(
       return { id: heading.id, text: heading.textContent || '', level: Number(heading.tagName[1]) }
     })
     updateActiveHeading()
+    if (filePath.value) void resolveMarkdownImages(mdRef.value, props.projectId, filePath.value, seq)
     try {
       await paintMermaidDiagrams(mdRef.value, pageMermaidTheme())
       if (seq === paintSeq) updateActiveHeading()
@@ -132,6 +134,24 @@ watch(
     }
   }
 )
+
+async function resolveMarkdownImages(container: HTMLElement, projectId: string, docPath: string, seq: number) {
+  const imgs = Array.from(container.querySelectorAll<HTMLImageElement>('img[src]'))
+  const cache = new Map<string, Promise<string | null>>()
+  await Promise.all(
+    imgs.map(async img => {
+      const raw = img.getAttribute('src')
+      if (!raw || !isLocalDocAssetRef(raw)) return
+      let task = cache.get(raw)
+      if (!task) {
+        task = api.readSessionDocAsset(projectId, docPath, raw).catch(() => null)
+        cache.set(raw, task)
+      }
+      const dataUrl = await task
+      if (seq === paintSeq && dataUrl && img.isConnected) img.src = dataUrl
+    })
+  )
+}
 
 function updateActiveHeading() {
   if (!scrollRef.value || !mdRef.value) return
@@ -368,7 +388,8 @@ onBeforeUnmount(() => {
           <button v-for="item in outline" :key="item.id" type="button" :class="[`level-${item.level}`, { active: activeHeading === item.id }]" :aria-current="activeHeading === item.id ? 'location' : undefined" :title="item.text" @click="goToHeading(item.id)">{{ item.text }}</button>
         </nav>
         <HtmlPreviewFrame v-if="isHtmlDocument && previewUrl" ref="htmlFrame" :key="doc?.path"
-          :src="previewUrl" :visible="view === 'rendered'" :title="doc?.title || 'HTML 文档'" />
+          :src="previewUrl" :visible="view === 'rendered'" :title="doc?.title || 'HTML 文档'"
+          :project-id="projectId" :doc-path="filePath" />
         <div v-if="!isHtmlDocument || view === 'source'" ref="scrollRef" class="reading-scroll" @scroll.passive="updateActiveHeading"><article v-if="view === 'rendered'" ref="mdRef" class="md" v-html="html" /><pre v-else class="source">{{ body?.text }}</pre></div>
       </div>
 

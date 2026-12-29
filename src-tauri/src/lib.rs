@@ -567,6 +567,20 @@ async fn read_session_doc(app: AppHandle, project_id: String, path: String) -> R
 }
 
 #[tauri::command]
+async fn read_session_doc_asset(
+    app: AppHandle,
+    project_id: String,
+    doc_path: String,
+    asset_ref: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session_cite::read_session_doc_asset(&app, &project_id, &doc_path, &asset_ref)
+    })
+    .await
+    .map_err(|err| format!("读取文档图片失败：{err}"))?
+}
+
+#[tauri::command]
 async fn list_session_turns(
     app: AppHandle,
     project_id: String,
@@ -1403,6 +1417,7 @@ pub fn run() {
             list_sessions,
             list_session_docs,
             read_session_doc,
+            read_session_doc_asset,
             open_session_html,
             list_session_turns,
             list_session_prompts,

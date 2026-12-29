@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as api from '../lib/api'
+import { isLocalDocAssetRef } from '../lib/docPreview'
 import { lowerHtmlZoomLevel, MAX_HTML_ZOOM, MIN_HTML_ZOOM, stepHtmlZoom, supportsNativeFrameZoom, type HtmlZoomCommand } from '../lib/htmlZoom'
 
 type ZoomAnchor = { x: number; y: number } | 'center' | null
 
-const props = defineProps<{ src: string; title: string; visible: boolean }>()
+const props = defineProps<{
+  src: string
+  title: string
+  visible: boolean
+  projectId?: string
+  docPath?: string
+}>()
 const frame = ref<HTMLIFrameElement | null>(null)
 const percent = ref(100)
 const layoutPercent = ref(100)
@@ -14,6 +22,27 @@ let requested = 100
 let pointer: ZoomAnchor = null
 let paintFrame = 0
 let settleTimer = 0
+let assetSeq = 0
+const assetCache = new Map<string, Promise<string | null>>()
+
+watch(
+  () => [props.projectId, props.docPath, props.src],
+  () => {
+    assetSeq += 1
+    assetCache.clear()
+  }
+)
+
+function resolveAsset(assetRef: string): Promise<string | null> {
+  if (!props.projectId || !props.docPath || !isLocalDocAssetRef(assetRef)) return Promise.resolve(null)
+  const cached = assetCache.get(assetRef)
+  if (cached) return cached
+  const task = api
+    .readSessionDocAsset(props.projectId, props.docPath, assetRef)
+    .catch(() => null)
+  assetCache.set(assetRef, task)
+  return task
+}
 
 // Keep the laid-out surface while the gesture is moving. At rest its logical viewport
 // matches the new scale, including media queries, fixed elements and the native scrollbars.
@@ -63,9 +92,18 @@ function command(action: HtmlZoomCommand) {
 }
 
 function onFrameMessage(event: MessageEvent) {
-  if (!props.visible || event.source !== frame.value?.contentWindow || event.origin !== 'null') return
+  if (event.source !== frame.value?.contentWindow || event.origin !== 'null') return
   const data = event.data
-  if (data?.type !== 'ad-html-zoom') return
+  if (data?.type === 'ad-html-asset' && typeof data.ref === 'string') {
+    const seq = assetSeq
+    const ref = data.ref
+    void resolveAsset(ref).then(dataUrl => {
+      if (seq !== assetSeq) return
+      frame.value?.contentWindow?.postMessage({ type: 'ad-html-asset-result', ref, dataUrl }, '*')
+    })
+    return
+  }
+  if (!props.visible || data?.type !== 'ad-html-zoom') return
   const anchor = Number.isFinite(data.x) && Number.isFinite(data.y) ? { x: data.x, y: data.y } : null
   if (data.action === 'in' || data.action === 'out' || data.action === 'reset') {
     requestZoom(stepHtmlZoom(requested, data.action), anchor)
@@ -79,6 +117,8 @@ onMounted(() => {
   window.addEventListener('message', onFrameMessage)
 })
 onBeforeUnmount(() => {
+  assetSeq += 1
+  assetCache.clear()
   window.removeEventListener('message', onFrameMessage)
   cancelAnimationFrame(paintFrame)
   window.clearTimeout(settleTimer)
